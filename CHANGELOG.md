@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **The approval prompt waits for the plan to be shown** (#124). After `plan_mode(action="submit")`, the approval
+  `clarify` (card or prompt) is blocked until the plan file's own text appeared complete in a visible assistant reply
+  of the same activation (a reply shown before a restart still counts). A model that skipped the display step, or
+  only showed a summary, could previously open the approval buttons for a plan the user had not seen. The existing
+  stale-digest check still refuses an approval when the plan file is missing or changed after submission.
+
 ## 1.7.0 - 2026-11-28
 
 - **Finish hold** (#105, #118). While an approved plan is being built, when Hermes is about to end a turn in which the

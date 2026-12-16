@@ -773,6 +773,9 @@ class PlanModePlugin:
         self._card_baselines: OrderedDict[str, dict] = OrderedDict()
         self._hook_platforms: OrderedDict[str, str] = OrderedDict()
         self._reply_captures: dict[tuple[str, str], tuple[Any, str, bool, str, str]] = {}
+        # state key -> recent (activation id, whitespace-collapsed visible reply text), so an approval
+        # card cannot be opened before the plan itself appeared in a message the user could see.
+        self._visible_replies: dict[str, list[tuple[str, str]]] = {}
         manager_home = getattr(getattr(ctx, "_manager", None), "home_path", None)
         self._registration_profile = self._profile_name_for_home(manager_home)
 
@@ -2264,8 +2267,112 @@ class PlanModePlugin:
             return "", "The proposed_plan inner text exceeds 64 KiB."
         return text + "\n", ""
 
+    @staticmethod
+    def _visible_reply_text(assistant_message: Any, provider: str = "") -> str:
+        """The public text of an assistant message as Hermes displays it; "" when the host cannot render it."""
+        try:
+            def field(name):
+                return (assistant_message.get(name) if isinstance(assistant_message, dict)
+                        else getattr(assistant_message, name, None))
+
+            codex = field("codex_message_items") is not None or provider == "openai-codex"
+            content = field("content")
+            if isinstance(content, str):
+                text = content
+            elif isinstance(content, list):
+                text = _row_text(content)
+            else:
+                text = ""
+            if codex:
+                from agent.history_commentary import visible_commentary
+                try:  # public from Hermes 0.22; a private name before
+                    from agent.history_commentary import commentary_items
+                except ImportError:
+                    from agent.history_commentary import _commentary_items as commentary_items
+                parts = commentary_items({"codex_message_items": field("codex_message_items")})
+                commentary = "\n\n".join(part for raw in parts if (part := visible_commentary(raw)))
+                text = "\n\n".join(part for part in (commentary, text) if part)
+            if text:
+                try:
+                    from agent.agent_runtime_helpers import strip_think_blocks
+                    text = strip_think_blocks(None, text)
+                except Exception:
+                    pass  # unit-test hosts without Hermes; real hosts provide the stripper
+            return text.strip()
+        except Exception:
+            return ""
+
+    def _remember_visible_reply(self, assistant_message: Any, kwargs: dict[str, Any]) -> None:
+        """Record public reply text per active session, for the plan-shown approval check."""
+        try:
+            text = " ".join(self._visible_reply_text(
+                assistant_message, str(kwargs.get("provider") or "")).split())
+            if not text or len(text) > 400_000:
+                return
+            identity = derive_session_identity(str(kwargs.get("platform") or ""))
+            if not identity.key or identity.unsupported or identity.non_cli_without_key:
+                return
+            with self._lock:
+                key, state = self._state_for_hook(identity)
+                if not key or not state.get("active"):
+                    return
+                entries = self._visible_replies.setdefault(key, [])
+                entries.append((str(state.get("activation_id") or ""), text))
+                del entries[:-4]
+                while len(self._visible_replies) > 32:
+                    self._visible_replies.pop(next(iter(self._visible_replies)))
+                submission = state.get("submission") or {}
+                activation = str(state.get("activation_id") or "")
+                path = submission.get("path")
+                if (submission.get("status") == "awaiting" and submission.get("shown_in_reply") != activation
+                        and isinstance(path, str) and path):
+                    try:
+                        with open(path, "rb") as stream:
+                            data = stream.read(1024 * 1024 + 1)
+                    except OSError:
+                        data = None
+                    if data is not None and len(data) <= 1024 * 1024:
+                        digest = submission.get("digest")
+                        if (not isinstance(digest, str) or not digest
+                                or hashlib.sha256(data).hexdigest() == digest):
+                            needle = " ".join(data.decode("utf-8", errors="replace").split())
+                            if needle and needle in text:
+                                submission["shown_in_reply"] = activation
+                                self._save_state(key, state)
+        except Exception:
+            return
+
+    def _plan_shown_in_reply(self, state: dict, submission: dict, key: str) -> bool:
+        """True only when the plan's own text appeared in a visible reply of this activation."""
+        try:
+            activation = str(state.get("activation_id") or "")
+            if submission.get("shown_in_reply") == activation:
+                return True
+            path = submission.get("path")
+            if not isinstance(path, str) or not path:
+                return False
+            try:
+                with open(path, "rb") as stream:
+                    data = stream.read(1024 * 1024 + 1)
+            except OSError:
+                return True  # plan file gone: the stale-digest check refuses the approval itself
+            if len(data) > 1024 * 1024:
+                return False
+            digest = submission.get("digest")
+            if isinstance(digest, str) and digest and hashlib.sha256(data).hexdigest() != digest:
+                return True  # plan changed after submission: the stale-digest check refuses the approval
+            needle = " ".join(data.decode("utf-8", errors="replace").split())
+            if not needle:
+                return False
+            with self._lock:
+                entries = list(self._visible_replies.get(key) or [])
+            return any(act == activation and needle in text for act, text in entries)
+        except Exception:
+            return False
+
     def post_api_request(self, assistant_message: Any = None, **kwargs: Any) -> None:
         """Capture only public reply text, paired with dispatch's effective call IDs."""
+        self._remember_visible_reply(assistant_message, kwargs)
         if "plan_once" not in self._levers():
             return
         try:
@@ -2699,6 +2806,14 @@ class PlanModePlugin:
                             or not isinstance(choices, list) or not all(isinstance(item, str) for item in choices)
                             or [item.strip() for item in choices] != clarify["choices"]):
                         return blocked
+                    if not submission.get("shown_in_full") and not self._plan_shown_in_reply(state, submission, state_key):
+                        return _block_message(
+                            PLAN_MODE_TOOL,
+                            f"The approval card for plan rev {submission.get('revision')} was blocked: the plan "
+                            "text has not been shown in a visible chat message. Send ONE assistant message "
+                            "containing the complete plan file verbatim (no summary, no truncation), then call "
+                            "clarify again with exactly the same question and choices.",
+                        )
                     call_id = str(kwargs.get("tool_call_id") or "")
                     card = submission.get("card") and "approval_card" in self._levers()
                     live = clarify.get("tool_call_id")
