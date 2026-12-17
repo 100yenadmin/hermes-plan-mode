@@ -38,7 +38,7 @@ def visible(plugin, content, *, platform="telegram", provider="anthropic"):
         platform=platform, provider=provider, session_id="s")
 
 
-def tool_message(plugin, content, tool_calls, **kwargs):
+def tool_message(plugin, content, tool_calls, **kwargs: object):
     plugin.post_api_request(
         assistant_message={"content": content, "tool_calls": tool_calls},
         platform="telegram", provider="anthropic", session_id="s", **kwargs)
@@ -92,6 +92,16 @@ def commentary_config(monkeypatch, tmp_path, session_env):
     monkeypatch.setitem(sys.modules, "tui_gateway.server", SimpleNamespace(_active_config_path=lambda: path))
     session_env["HERMES_UI_SESSION_ID"] = "ui-1"
     monkeypatch.setattr(pm, "_session_context_is_engaged", lambda: True)
+    return config
+
+
+@pytest.fixture
+def non_tui_commentary_config(monkeypatch, session_env):
+    pytest.importorskip("agent.history_commentary", reason="needs the host commentary helpers")
+    host_config = pytest.importorskip("hermes_cli.config", reason="needs the host config helpers")
+    config = {"display": {"show_commentary": True, "interim_assistant_messages": True}}
+    monkeypatch.setattr(host_config, "load_config", lambda *_, **__: config)
+    session_env["HERMES_UI_SESSION_ID"] = ""
     return config
 
 
@@ -276,7 +286,7 @@ CLARIFY_CALL = [{"id": "call-2", "function": {"name": "clarify"}}]
 
 def test_tool_call_prose_dropped_without_interim_or_streaming(submitted, monkeypatch):
     plugin, _, card = submitted
-    monkeypatch.setattr(pm, "_reply_displays_interim", lambda platform="": False)
+    monkeypatch.setattr(pm, "_reply_displays_interim", lambda *_, **__: False)
     tool_message(plugin, PLAN, READ_CALL)
     blocked = clarify(plugin, card)
     assert blocked
@@ -286,21 +296,21 @@ def test_tool_call_prose_dropped_without_interim_or_streaming(submitted, monkeyp
 
 def test_streamed_tool_call_prose_counts(submitted, monkeypatch):
     plugin, _, card = submitted
-    monkeypatch.setattr(pm, "_reply_displays_interim", lambda platform="": False)
+    monkeypatch.setattr(pm, "_reply_displays_interim", lambda *_, **__: False)
     tool_message(plugin, PLAN, READ_CALL, first_chunk_at=1.0)
     assert clarify(plugin, card) is None
 
 
 def test_tool_call_prose_counts_with_interim_messages(submitted, monkeypatch):
     plugin, _, card = submitted
-    monkeypatch.setattr(pm, "_reply_displays_interim", lambda platform="": True)
+    monkeypatch.setattr(pm, "_reply_displays_interim", lambda *_, **__: True)
     tool_message(plugin, PLAN, READ_CALL)
     assert clarify(plugin, card) is None
 
 
 def test_clarify_call_prose_counts_without_interim(submitted, monkeypatch):
     plugin, _, card = submitted
-    monkeypatch.setattr(pm, "_reply_displays_interim", lambda platform="": False)
+    monkeypatch.setattr(pm, "_reply_displays_interim", lambda *_, **__: False)
     tool_message(plugin, PLAN, CLARIFY_CALL)
     assert clarify(plugin, card) is None
 
@@ -315,8 +325,44 @@ def test_plan_shown_before_submit_survives_cache_eviction(make_plugin, session_e
     for _ in range(5):
         visible(plugin, "sigo aquí")
     # The four-entry reply cache no longer holds the plan; only the persisted shown_plans entry does.
-    assert all(PLAN.strip() not in text for _, text in plugin._visible_replies.get("sk:unit-session", []))
+    assert all(" ".join(PLAN.split()) not in text
+               for _, text in plugin._visible_replies.get("sk:unit-session", []))
     assert plugin.pre_tool_call("plan_mode", {"action": "submit", "path": str(path)}, **IDS) is None
     card = json.loads(plugin.tool({"action": "submit"}))
     assert submission_state(plugin).get("shown_in_reply")
     assert clarify(plugin, card) is None
+
+
+SHORT_PLAN = "# Plan\nDo X."
+
+
+def test_short_plan_shown_before_submit_survives_eviction(make_plugin, session_env, tmp_path,
+                                                          monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    session_env["HERMES_SESSION_PLATFORM"] = "telegram"
+    plugin = make_plugin("approval_card")
+    path = write_plan(plugin, SHORT_PLAN)
+    visible(plugin, SHORT_PLAN)
+    for _ in range(5):
+        visible(plugin, "sigo aquí")
+    assert plugin.pre_tool_call("plan_mode", {"action": "submit", "path": str(path)}, **IDS) is None
+    card = json.loads(plugin.tool({"action": "submit"}))
+    assert submission_state(plugin).get("shown_in_reply")
+    assert clarify(plugin, card) is None
+
+
+def test_non_tui_commentary_reply_with_plan_allows_approval(submitted, non_tui_commentary_config):
+    plugin, _, card = submitted
+    assert non_tui_commentary_config["display"]["show_commentary"] is True
+    post_codex_commentary(plugin, PLAN)
+    assert clarify(plugin, card) is None
+
+
+def test_non_tui_hidden_commentary_does_not_count(submitted, non_tui_commentary_config):
+    plugin, _, card = submitted
+    non_tui_commentary_config["display"]["show_commentary"] = False
+    post_codex_commentary(plugin, PLAN)
+    blocked = clarify(plugin, card)
+    assert blocked
+    assert blocked["action"] == "block"
+    assert "not been shown" in blocked["message"]

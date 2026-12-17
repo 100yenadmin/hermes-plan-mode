@@ -605,10 +605,42 @@ def _session_display_policy() -> tuple[bool, bool, str] | None:
         return None
 
 
-def _commentary_display_visible() -> bool:
-    """Whether Hermes shows Codex commentary in this session; fail closed without a session snapshot."""
-    policy = _session_display_policy()
-    return bool(policy and policy[1])
+def _config_display_flag(name: str, platform: str = "") -> bool:
+    """A display flag for a non-TUI session, resolved like the host; fail closed when unreadable."""
+    try:
+        from hermes_cli.config import load_config
+        from utils import is_truthy_value
+
+        config = load_config()
+        if not isinstance(config, dict):
+            return False
+        key = str(platform or "").strip().lower()
+        if key in {"", "cli", "terminal", "local"}:
+            display = config.get("display", {})
+            if not isinstance(display, dict):
+                return False
+            value = display.get(name, True)
+        else:
+            try:
+                from gateway.display_config import resolve_display_setting
+                value = resolve_display_setting(config, key, name, fallback=True)
+            except ImportError:
+                display = config.get("display", {})
+                if not isinstance(display, dict):
+                    return False
+                value = display.get(name, True)
+        # Hermes reads display flags with bool() for the agent and is_truthy_value() for history.
+        return bool(value) and bool(is_truthy_value(value))
+    except Exception:
+        return False
+
+
+def _commentary_display_visible(platform: str = "") -> bool:
+    """Whether Hermes shows Codex commentary: TUI sessions use the display snapshot, others their config."""
+    if _tui_ui_session_id():
+        policy = _session_display_policy()
+        return bool(policy and policy[1])
+    return _config_display_flag("show_commentary", platform)
 
 
 def _reply_displays_interim(platform: str = "") -> bool:
@@ -617,23 +649,7 @@ def _reply_displays_interim(platform: str = "") -> bool:
         if _tui_ui_session_id():
             policy = _session_display_policy()
             return bool(policy and policy[0])
-        from hermes_cli.config import load_config
-        from utils import is_truthy_value
-
-        config = load_config()
-        if not isinstance(config, dict):
-            return False
-        key = str(platform or "").strip().lower()
-        display = config.get("display", {})
-        fallback = bool(isinstance(display, dict)
-                        and is_truthy_value(display.get("interim_assistant_messages", True)))
-        if key in {"", "cli", "terminal", "local"}:
-            return fallback
-        try:
-            from gateway.display_config import resolve_display_setting
-        except ImportError:
-            return fallback
-        return bool(resolve_display_setting(config, key, "interim_assistant_messages", True))
+        return _config_display_flag("interim_assistant_messages", platform)
     except Exception:
         return False
 
@@ -2354,7 +2370,7 @@ class PlanModePlugin:
                     from agent.history_commentary import _commentary_items as commentary_items
                 parts = commentary_items({"codex_message_items": field("codex_message_items")})
                 commentary_items_present = bool(parts)
-                if parts and _commentary_display_visible() and (streamed or _reply_displays_interim(platform)):
+                if parts and _commentary_display_visible(platform) and (streamed or _reply_displays_interim(platform)):
                     commentary = "\n\n".join(part for raw in parts if (part := visible_commentary(raw)))
             if tool_calls:
                 if commentary_items_present:
@@ -2395,8 +2411,8 @@ class PlanModePlugin:
     def _remember_shown_plans(self, key: str, state: dict[str, Any], text: str) -> None:
         """Persist which plan digests of this activation appeared whole in a visible reply."""
         activation = str(state.get("activation_id") or "")
-        if not activation or len(text) < 80:
-            return  # shorter than the smallest plan the plugin asks the model to write
+        if not activation:
+            return
         known = state.get("shown_plans")
         known = dict(known) if isinstance(known, dict) else {}
         changed = False
