@@ -605,51 +605,92 @@ def _session_display_policy() -> tuple[bool, bool, str] | None:
         return None
 
 
-def _config_display_flag(name: str, platform: str = "") -> bool:
-    """A display flag for a non-TUI session, resolved like the host; fail closed when unreadable."""
+def _config_display_flags(platform: str = "") -> tuple[bool, bool] | None:
+    """(interim, commentary) flags Hermes resolves for a non-TUI session; None when unreadable."""
     try:
         from hermes_cli.config import load_config
         from utils import is_truthy_value
 
         config = load_config()
         if not isinstance(config, dict):
-            return False
+            return None
+        names = ("interim_assistant_messages", "show_commentary")
         key = str(platform or "").strip().lower()
         if key in {"", "cli", "terminal", "local"}:
             display = config.get("display", {})
             if not isinstance(display, dict):
-                return False
-            value = display.get(name, True)
+                return None
+            raw = [display.get(name, True) for name in names]
         else:
             try:
                 from gateway.display_config import resolve_display_setting
-                value = resolve_display_setting(config, key, name, fallback=True)
+                raw = [resolve_display_setting(config, key, name, fallback=True) for name in names]
             except ImportError:
                 display = config.get("display", {})
                 if not isinstance(display, dict):
-                    return False
-                value = display.get(name, True)
+                    return None
+                raw = [display.get(name, True) for name in names]
         # Hermes reads display flags with bool() for the agent and is_truthy_value() for history.
-        return bool(value) and bool(is_truthy_value(value))
+        flags = [bool(value) and bool(is_truthy_value(value)) for value in raw]
+        return bool(flags[0]), bool(flags[1])
     except Exception:
-        return False
+        return None
 
 
-def _commentary_display_visible(platform: str = "") -> bool:
-    """Whether Hermes shows Codex commentary: TUI sessions use the display snapshot, others their config."""
+def _display_session_key(session_id: str = "") -> str:
+    """Stable identity for a non-TUI session's display snapshot: route key, session id, or the hook's id."""
+    try:
+        reader = _session_reader()
+        if reader is not None:
+            for name in ("HERMES_SESSION_KEY", "HERMES_SESSION_ID"):
+                value = str(reader(name, "") or "").strip()
+                if value:
+                    return "session:" + value
+    except Exception:
+        pass
+    value = str(session_id or "").strip()
+    return "session:" + value if value else ""
+
+
+def _non_tui_display_policy(platform: str = "", session_id: str = "") -> tuple[bool, bool] | None:
+    """First-seen snapshot intersected with current flags for a non-TUI session; None when unreadable.
+
+    Hermes can reuse a gateway agent whose display flags were read at creation, so a flag enabled in config
+    mid-session must not count as visible for that session.
+    """
+    key = _display_session_key(session_id)
+    if not key:
+        return None
+    current = _config_display_flags(platform)
+    if current is None:
+        return None
+    with _PLAN_ONCE_DISPLAY_LOCK:
+        snapshot = _PLAN_ONCE_DISPLAY_SNAPSHOTS.get(key)
+        if snapshot is None:
+            snapshot = current
+            _PLAN_ONCE_DISPLAY_SNAPSHOTS[key] = snapshot
+            if len(_PLAN_ONCE_DISPLAY_SNAPSHOTS) > 256:
+                _PLAN_ONCE_DISPLAY_SNAPSHOTS.pop(next(iter(_PLAN_ONCE_DISPLAY_SNAPSHOTS)))
+    return bool(snapshot[0] and current[0]), bool(snapshot[1] and current[1])
+
+
+def _commentary_display_visible(platform: str = "", session_id: str = "") -> bool:
+    """Whether Hermes shows Codex commentary: TUI and non-TUI sessions both use a display snapshot."""
     if _tui_ui_session_id():
         policy = _session_display_policy()
         return bool(policy and policy[1])
-    return _config_display_flag("show_commentary", platform)
+    policy = _non_tui_display_policy(platform, session_id)
+    return bool(policy and policy[1])
 
 
-def _reply_displays_interim(platform: str = "") -> bool:
+def _reply_displays_interim(platform: str = "", session_id: str = "") -> bool:
     """Whether Hermes delivers interim assistant text on this session/platform; fail closed when unreadable."""
     try:
         if _tui_ui_session_id():
             policy = _session_display_policy()
             return bool(policy and policy[0])
-        return _config_display_flag("interim_assistant_messages", platform)
+        policy = _non_tui_display_policy(platform, session_id)
+        return bool(policy and policy[0])
     except Exception:
         return False
 
@@ -2359,6 +2400,7 @@ class PlanModePlugin:
                 else:
                     names.append(str(getattr(function, "name", "") or ""))
             platform = str(kwargs.get("platform") or "")
+            session_id = str(kwargs.get("session_id") or "")
             streamed = kwargs.get("first_chunk_at") is not None
             commentary = ""
             commentary_items_present = False
@@ -2370,12 +2412,14 @@ class PlanModePlugin:
                     from agent.history_commentary import _commentary_items as commentary_items
                 parts = commentary_items({"codex_message_items": field("codex_message_items")})
                 commentary_items_present = bool(parts)
-                if parts and _commentary_display_visible(platform) and (streamed or _reply_displays_interim(platform)):
+                # API streaming (first_chunk_at) is not commentary delivery: without interim messages Hermes
+                # routes codex commentary to the hidden reasoning channel, so require the interim display path.
+                if parts and _commentary_display_visible(platform, session_id) and _reply_displays_interim(platform, session_id):
                     commentary = "\n\n".join(part for raw in parts if (part := visible_commentary(raw)))
             if tool_calls:
                 if commentary_items_present:
                     text = commentary  # Hermes shows the commentary, not the partial final content
-                elif not (streamed or "clarify" in names or _reply_displays_interim(platform)):
+                elif not (streamed or "clarify" in names or _reply_displays_interim(platform, session_id)):
                     text = ""  # interim off, not streamed and not clarify: Hermes drops this prose
                 else:
                     text = "\n\n".join(part for part in (commentary, text) if part)

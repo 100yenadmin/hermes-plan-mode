@@ -114,6 +114,14 @@ def post_codex_commentary(plugin, text):
         platform="telegram", provider="openai-codex", session_id="s")
 
 
+def post_codex_commentary_call(plugin, text, tool_calls, **kwargs: object):
+    items = [{"type": "message", "role": "assistant", "phase": "commentary",
+              "content": [{"type": "output_text", "text": text}]}]
+    plugin.post_api_request(
+        assistant_message=SimpleNamespace(content="", codex_message_items=items, tool_calls=tool_calls),
+        platform="telegram", provider="openai-codex", session_id="s", **kwargs)
+
+
 def test_blocked_without_any_visible_reply(submitted):
     plugin, _, card = submitted
     blocked = clarify(plugin, card)
@@ -362,6 +370,29 @@ def test_non_tui_hidden_commentary_does_not_count(submitted, non_tui_commentary_
     plugin, _, card = submitted
     non_tui_commentary_config["display"]["show_commentary"] = False
     post_codex_commentary(plugin, PLAN)
+    blocked = clarify(plugin, card)
+    assert blocked
+    assert blocked["action"] == "block"
+    assert "not been shown" in blocked["message"]
+
+
+def test_non_tui_commentary_enabled_mid_session_stays_hidden(submitted, non_tui_commentary_config):
+    plugin, _, card = submitted
+    non_tui_commentary_config["display"]["show_commentary"] = False
+    post_codex_commentary(plugin, PLAN)
+    assert clarify(plugin, card)["action"] == "block"
+    non_tui_commentary_config["display"]["show_commentary"] = True
+    post_codex_commentary(plugin, PLAN)
+    blocked = clarify(plugin, card)
+    assert blocked
+    assert blocked["action"] == "block"
+    assert "not been shown" in blocked["message"]
+
+
+def test_streamed_codex_commentary_without_interim_does_not_count(submitted, non_tui_commentary_config):
+    plugin, _, card = submitted
+    non_tui_commentary_config["display"]["interim_assistant_messages"] = False
+    post_codex_commentary_call(plugin, PLAN, READ_CALL, first_chunk_at=1.0)
     blocked = clarify(plugin, card)
     assert blocked
     assert blocked["action"] == "block"
