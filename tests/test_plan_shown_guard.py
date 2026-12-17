@@ -38,6 +38,12 @@ def visible(plugin, content, *, platform="telegram", provider="anthropic"):
         platform=platform, provider=provider, session_id="s")
 
 
+def tool_message(plugin, content, tool_calls, **kwargs):
+    plugin.post_api_request(
+        assistant_message={"content": content, "tool_calls": tool_calls},
+        platform="telegram", provider="anthropic", session_id="s", **kwargs)
+
+
 def ask_args(card):
     return {"questions": [{**card["clarify"], "multi_select": False}]}
 
@@ -73,17 +79,19 @@ def shown_before_submit(make_plugin, session_env, tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def commentary_config(monkeypatch, tmp_path):
+def commentary_config(monkeypatch, tmp_path, session_env):
     pytest.importorskip("agent.history_commentary", reason="needs the host commentary helpers")
     pytest.importorskip("hermes_cli.config_effective", reason="needs the host config helpers")
     from hermes_cli import config_effective
 
-    config = {"display": {"show_commentary": True}}
+    config = {"display": {"show_commentary": True, "interim_assistant_messages": True}}
     path = tmp_path / "home" / "config.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(config), encoding="utf-8")
-    monkeypatch.setattr(config_effective, "load_user_config_effective", lambda *a, **k: config)
+    monkeypatch.setattr(config_effective, "load_user_config_effective", lambda *_, **__: config)
     monkeypatch.setitem(sys.modules, "tui_gateway.server", SimpleNamespace(_active_config_path=lambda: path))
+    session_env["HERMES_UI_SESSION_ID"] = "ui-1"
+    monkeypatch.setattr(pm, "_session_context_is_engaged", lambda: True)
     return config
 
 
@@ -234,6 +242,7 @@ def test_plan_changed_after_submit_is_refused_on_answer(make_plugin, session_env
 
 def test_codex_commentary_reply_with_plan_allows_approval(submitted, commentary_config):
     plugin, _, card = submitted
+    assert commentary_config["display"]["show_commentary"] is True
     post_codex_commentary(plugin, PLAN)
     assert clarify(plugin, card) is None
 
@@ -246,3 +255,68 @@ def test_hidden_codex_commentary_does_not_count(submitted, commentary_config):
     assert blocked
     assert blocked["action"] == "block"
     assert "not been shown" in blocked["message"]
+
+
+def test_commentary_enabled_mid_session_stays_hidden(submitted, commentary_config):
+    plugin, _, card = submitted
+    commentary_config["display"]["show_commentary"] = False
+    post_codex_commentary(plugin, PLAN)
+    assert clarify(plugin, card)["action"] == "block"  # the session snapshot records the flag off
+    commentary_config["display"]["show_commentary"] = True
+    post_codex_commentary(plugin, PLAN)
+    blocked = clarify(plugin, card)
+    assert blocked
+    assert blocked["action"] == "block"
+    assert "not been shown" in blocked["message"]
+
+
+READ_CALL = [{"id": "call-1", "function": {"name": "read_file"}}]
+CLARIFY_CALL = [{"id": "call-2", "function": {"name": "clarify"}}]
+
+
+def test_tool_call_prose_dropped_without_interim_or_streaming(submitted, monkeypatch):
+    plugin, _, card = submitted
+    monkeypatch.setattr(pm, "_reply_displays_interim", lambda platform="": False)
+    tool_message(plugin, PLAN, READ_CALL)
+    blocked = clarify(plugin, card)
+    assert blocked
+    assert blocked["action"] == "block"
+    assert "not been shown" in blocked["message"]
+
+
+def test_streamed_tool_call_prose_counts(submitted, monkeypatch):
+    plugin, _, card = submitted
+    monkeypatch.setattr(pm, "_reply_displays_interim", lambda platform="": False)
+    tool_message(plugin, PLAN, READ_CALL, first_chunk_at=1.0)
+    assert clarify(plugin, card) is None
+
+
+def test_tool_call_prose_counts_with_interim_messages(submitted, monkeypatch):
+    plugin, _, card = submitted
+    monkeypatch.setattr(pm, "_reply_displays_interim", lambda platform="": True)
+    tool_message(plugin, PLAN, READ_CALL)
+    assert clarify(plugin, card) is None
+
+
+def test_clarify_call_prose_counts_without_interim(submitted, monkeypatch):
+    plugin, _, card = submitted
+    monkeypatch.setattr(pm, "_reply_displays_interim", lambda platform="": False)
+    tool_message(plugin, PLAN, CLARIFY_CALL)
+    assert clarify(plugin, card) is None
+
+
+def test_plan_shown_before_submit_survives_cache_eviction(make_plugin, session_env, tmp_path,
+                                                           monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    session_env["HERMES_SESSION_PLATFORM"] = "telegram"
+    plugin = make_plugin("approval_card")
+    path = write_plan(plugin, PLAN)
+    visible(plugin, f"Aquí va el plan:\n```\n{PLAN}\n```")
+    for _ in range(5):
+        visible(plugin, "sigo aquí")
+    # The four-entry reply cache no longer holds the plan; only the persisted shown_plans entry does.
+    assert all(PLAN.strip() not in text for _, text in plugin._visible_replies.get("sk:unit-session", []))
+    assert plugin.pre_tool_call("plan_mode", {"action": "submit", "path": str(path)}, **IDS) is None
+    card = json.loads(plugin.tool({"action": "submit"}))
+    assert submission_state(plugin).get("shown_in_reply")
+    assert clarify(plugin, card) is None
