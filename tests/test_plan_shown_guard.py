@@ -2,6 +2,7 @@
 import json
 import re
 import sys
+import types
 from types import SimpleNamespace
 
 import pytest
@@ -95,14 +96,24 @@ def commentary_config(monkeypatch, tmp_path, session_env):
     return config
 
 
-@pytest.fixture
-def non_tui_commentary_config(monkeypatch, session_env):
-    pytest.importorskip("agent.history_commentary", reason="needs the host commentary helpers")
-    host_config = pytest.importorskip("hermes_cli.config", reason="needs the host config helpers")
-    config = {"display": {"show_commentary": True, "interim_assistant_messages": True}}
-    monkeypatch.setattr(host_config, "load_config", lambda *_, **__: config)
-    session_env["HERMES_UI_SESSION_ID"] = ""
-    return config
+def install_gateway_agent(monkeypatch, *, show_commentary: bool, interim: bool = True):
+    """Stub gateway.run with a cached live agent for the test session key ('unit-session')."""
+    agent = SimpleNamespace(show_commentary=show_commentary,
+                            interim_assistant_callback=(lambda *_, **__: None) if interim else None)
+    runner = object()
+    module = types.ModuleType("gateway.run")
+    module._gateway_runner_ref = lambda: runner
+    module._cached_agent_for_hygiene = lambda gw, key: agent if gw is runner and key == "unit-session" else None
+    monkeypatch.setitem(sys.modules, "gateway.run", module)
+    return agent
+
+
+def write_host_config(tmp_path, **display):
+    """Host config file with the given display flags (for the config-vs-agent regression)."""
+    path = tmp_path / "home" / "config.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"display": display}), encoding="utf-8")
+    return path
 
 
 def post_codex_commentary(plugin, text):
@@ -359,41 +370,98 @@ def test_short_plan_shown_before_submit_survives_eviction(make_plugin, session_e
     assert clarify(plugin, card) is None
 
 
-def test_non_tui_commentary_reply_with_plan_allows_approval(submitted, non_tui_commentary_config):
+@pytest.fixture
+def host_commentary():
+    pytest.importorskip("agent.history_commentary", reason="needs the host commentary helpers")
+
+
+def _assert_blocked_not_shown(plugin, card):
+    blocked = clarify(plugin, card)
+    assert blocked
+    assert blocked["action"] == "block"
+    assert "not been shown" in blocked["message"]
+
+
+def test_non_tui_commentary_reply_with_plan_allows_approval(submitted, monkeypatch, host_commentary):
     plugin, _, card = submitted
-    assert non_tui_commentary_config["display"]["show_commentary"] is True
+    install_gateway_agent(monkeypatch, show_commentary=True)
     post_codex_commentary(plugin, PLAN)
     assert clarify(plugin, card) is None
 
 
-def test_non_tui_hidden_commentary_does_not_count(submitted, non_tui_commentary_config):
+def test_non_tui_hidden_commentary_does_not_count(submitted, monkeypatch, host_commentary):
     plugin, _, card = submitted
-    non_tui_commentary_config["display"]["show_commentary"] = False
+    install_gateway_agent(monkeypatch, show_commentary=False)
     post_codex_commentary(plugin, PLAN)
-    blocked = clarify(plugin, card)
-    assert blocked
-    assert blocked["action"] == "block"
-    assert "not been shown" in blocked["message"]
+    _assert_blocked_not_shown(plugin, card)
 
 
-def test_non_tui_commentary_enabled_mid_session_stays_hidden(submitted, non_tui_commentary_config):
+def test_non_tui_commentary_enabled_before_first_lookup_stays_hidden(submitted, monkeypatch, tmp_path,
+                                                                    host_commentary):
     plugin, _, card = submitted
-    non_tui_commentary_config["display"]["show_commentary"] = False
+    write_host_config(tmp_path, show_commentary=True, interim_assistant_messages=True)
+    install_gateway_agent(monkeypatch, show_commentary=False)  # the cached agent keeps its creation value
     post_codex_commentary(plugin, PLAN)
-    assert clarify(plugin, card)["action"] == "block"
-    non_tui_commentary_config["display"]["show_commentary"] = True
-    post_codex_commentary(plugin, PLAN)
-    blocked = clarify(plugin, card)
-    assert blocked
-    assert blocked["action"] == "block"
-    assert "not been shown" in blocked["message"]
+    _assert_blocked_not_shown(plugin, card)
 
 
-def test_streamed_codex_commentary_without_interim_does_not_count(submitted, non_tui_commentary_config):
+def test_non_tui_unknown_agent_policy_fails_closed(submitted, monkeypatch, tmp_path, host_commentary):
     plugin, _, card = submitted
-    non_tui_commentary_config["display"]["interim_assistant_messages"] = False
+    write_host_config(tmp_path, show_commentary=True, interim_assistant_messages=True)
+    monkeypatch.setitem(sys.modules, "gateway.run", None)  # no live gateway module to consult
+    post_codex_commentary(plugin, PLAN)
+    _assert_blocked_not_shown(plugin, card)
+
+
+def test_streamed_codex_commentary_without_interim_does_not_count(submitted, monkeypatch, tmp_path,
+                                                                   host_commentary):
+    plugin, _, card = submitted
+    write_host_config(tmp_path, show_commentary=True, interim_assistant_messages=True)
+    install_gateway_agent(monkeypatch, show_commentary=True, interim=False)
     post_codex_commentary_call(plugin, PLAN, READ_CALL, first_chunk_at=1.0)
-    blocked = clarify(plugin, card)
-    assert blocked
-    assert blocked["action"] == "block"
-    assert "not been shown" in blocked["message"]
+    _assert_blocked_not_shown(plugin, card)
+
+
+def _undisplayed_submission(make_plugin, session_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    session_env["HERMES_SESSION_PLATFORM"] = "telegram"
+    plugin = make_plugin("approval_card")
+    path = write_plan(plugin, PLAN)
+    assert plugin.pre_tool_call("plan_mode", {"action": "submit", "path": str(path)}, **IDS) is None
+    card = json.loads(plugin.tool({"action": "submit"}))
+    return plugin, path, card
+
+
+def _state_after_answer(plugin):
+    st = plugin._load_state("sk:unit-session")
+    assert st.get("phase") != "executing"
+    assert "approved_path" not in st
+    assert (st.get("submission") or {}).get("status") == "stale"
+    return st
+
+
+def test_restored_changed_plan_without_display_is_not_approved(make_plugin, session_env, tmp_path, monkeypatch):
+    plugin, path, card = _undisplayed_submission(make_plugin, session_env, tmp_path, monkeypatch)
+    path.write_text(PLAN + "\nchanged\n", encoding="utf-8")
+    assert clarify(plugin, card) is None  # the stale digest defers to the answer-time refusal
+    path.write_text(PLAN, encoding="utf-8")
+    approve(plugin, card)
+    _state_after_answer(plugin)
+
+
+def test_restored_missing_plan_without_display_is_not_approved(make_plugin, session_env, tmp_path, monkeypatch):
+    plugin, path, card = _undisplayed_submission(make_plugin, session_env, tmp_path, monkeypatch)
+    path.unlink()
+    assert clarify(plugin, card) is None
+    path.write_text(PLAN, encoding="utf-8")
+    approve(plugin, card)
+    _state_after_answer(plugin)
+
+
+def test_displayed_plan_changed_and_restored_stays_approvable(make_plugin, session_env, tmp_path, monkeypatch):
+    plugin, path, card = shown_before_submit(make_plugin, session_env, tmp_path, monkeypatch)
+    path.write_text(PLAN + "\nchanged\n", encoding="utf-8")
+    assert clarify(plugin, card) is None
+    path.write_text(PLAN, encoding="utf-8")
+    approve(plugin, card)
+    assert plugin._load_state("sk:unit-session").get("phase") == "executing"

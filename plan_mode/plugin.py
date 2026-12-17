@@ -605,91 +605,54 @@ def _session_display_policy() -> tuple[bool, bool, str] | None:
         return None
 
 
-def _config_display_flags(platform: str = "") -> tuple[bool, bool] | None:
-    """(interim, commentary) flags Hermes resolves for a non-TUI session; None when unreadable."""
-    try:
-        from hermes_cli.config import load_config
-        from utils import is_truthy_value
+def _live_agent_display_policy(session_id: str = "") -> tuple[bool, bool] | None:
+    """(interim delivery, commentary) of the live gateway agent for this session; None when unknown.
 
-        config = load_config()
-        if not isinstance(config, dict):
-            return None
-        names = ("interim_assistant_messages", "show_commentary")
-        key = str(platform or "").strip().lower()
-        if key in {"", "cli", "terminal", "local"}:
-            display = config.get("display", {})
-            if not isinstance(display, dict):
-                return None
-            raw = [display.get(name, True) for name in names]
-        else:
-            try:
-                from gateway.display_config import resolve_display_setting
-                raw = [resolve_display_setting(config, key, name, fallback=True) for name in names]
-            except ImportError:
-                display = config.get("display", {})
-                if not isinstance(display, dict):
-                    return None
-                raw = [display.get(name, True) for name in names]
-        # Hermes reads display flags with bool() for the agent and is_truthy_value() for history.
-        flags = [bool(value) and bool(is_truthy_value(value)) for value in raw]
-        return bool(flags[0]), bool(flags[1])
-    except Exception:
-        return None
-
-
-def _display_session_key(session_id: str = "") -> str:
-    """Stable identity for a non-TUI session's display snapshot: route key, session id, or the hook's id."""
+    A gateway agent keeps ``show_commentary`` from creation while the config can change at any time, so
+    the agent itself is the only trustworthy policy; ``interim_assistant_callback`` is wired per turn.
+    """
     try:
         reader = _session_reader()
-        if reader is not None:
-            for name in ("HERMES_SESSION_KEY", "HERMES_SESSION_ID"):
-                value = str(reader(name, "") or "").strip()
-                if value:
-                    return "session:" + value
+        key = str(reader("HERMES_SESSION_KEY", "") or "").strip() if reader is not None else ""
+        key = key or str(session_id or "").strip()
+        if not key:
+            return None
+        gw_run = sys.modules.get("gateway.run")
+        if gw_run is None:
+            import gateway.run as gw_run
+        get_ref = getattr(gw_run, "_gateway_runner_ref", None)
+        cached = getattr(gw_run, "_cached_agent_for_hygiene", None)
+        if not callable(get_ref) or not callable(cached):
+            return None
+        runner = get_ref()
+        if runner is None:
+            return None
+        agent = cached(runner, key)
+        if agent is None:
+            return None
+        interim = getattr(agent, "interim_assistant_callback", None) is not None
+        commentary = bool(getattr(agent, "show_commentary", False))
+        return bool(interim), commentary
     except Exception:
-        pass
-    value = str(session_id or "").strip()
-    return "session:" + value if value else ""
-
-
-def _non_tui_display_policy(platform: str = "", session_id: str = "") -> tuple[bool, bool] | None:
-    """First-seen snapshot intersected with current flags for a non-TUI session; None when unreadable.
-
-    Hermes can reuse a gateway agent whose display flags were read at creation, so a flag enabled in config
-    mid-session must not count as visible for that session.
-    """
-    key = _display_session_key(session_id)
-    if not key:
         return None
-    current = _config_display_flags(platform)
-    if current is None:
-        return None
-    with _PLAN_ONCE_DISPLAY_LOCK:
-        snapshot = _PLAN_ONCE_DISPLAY_SNAPSHOTS.get(key)
-        if snapshot is None:
-            snapshot = current
-            _PLAN_ONCE_DISPLAY_SNAPSHOTS[key] = snapshot
-            if len(_PLAN_ONCE_DISPLAY_SNAPSHOTS) > 256:
-                _PLAN_ONCE_DISPLAY_SNAPSHOTS.pop(next(iter(_PLAN_ONCE_DISPLAY_SNAPSHOTS)))
-    return bool(snapshot[0] and current[0]), bool(snapshot[1] and current[1])
 
 
 def _commentary_display_visible(platform: str = "", session_id: str = "") -> bool:
-    """Whether Hermes shows Codex commentary: TUI and non-TUI sessions both use a display snapshot."""
+    """Whether Hermes shows Codex commentary: TUI snapshot, otherwise the live gateway agent; fail closed."""
     if _tui_ui_session_id():
         policy = _session_display_policy()
         return bool(policy and policy[1])
-    policy = _non_tui_display_policy(platform, session_id)
+    policy = _live_agent_display_policy(session_id)
     return bool(policy and policy[1])
 
 
 def _reply_displays_interim(platform: str = "", session_id: str = "") -> bool:
-    """Whether Hermes delivers interim assistant text on this session/platform; fail closed when unreadable."""
+    """Whether Hermes delivers interim assistant text on this session; fail closed when unknown."""
     try:
         if _tui_ui_session_id():
             policy = _session_display_policy()
             return bool(policy and policy[0])
-        policy = _non_tui_display_policy(platform, session_id)
+        policy = _live_agent_display_policy(session_id)
         return bool(policy and policy[0])
     except Exception:
         return False
@@ -2529,8 +2492,13 @@ class PlanModePlugin:
         except Exception:
             return
 
-    def _plan_shown_in_reply(self, state: dict, submission: dict, key: str) -> bool:
-        """True only when the plan's own text appeared in a visible reply of this activation."""
+    def _plan_shown_in_reply(self, state: dict, submission: dict, key: str, *, defer_stale: bool = True) -> bool:
+        """True only when the plan's own text appeared in a visible reply of this activation.
+
+        ``defer_stale`` lets the clarify guard defer to the stale-digest refusal for a missing or changed
+        plan file (existing card behaviour); the answer path passes False so no approval can rest on a
+        file that was restored after the card opened.
+        """
         try:
             activation = str(state.get("activation_id") or "")
             if activation and submission.get("shown_in_reply") == activation:
@@ -2542,12 +2510,12 @@ class PlanModePlugin:
                 with open(path, "rb") as stream:
                     data = stream.read(1024 * 1024 + 1)
             except OSError:
-                return True  # plan file gone: the stale-digest check refuses the approval itself
+                return defer_stale  # plan file gone: the stale-digest check refuses the approval itself
             if len(data) > 1024 * 1024:
                 return False
             digest = submission.get("digest")
             if isinstance(digest, str) and digest and hashlib.sha256(data).hexdigest() != digest:
-                return True  # plan changed after submission: the stale-digest check refuses the approval
+                return defer_stale  # plan changed after submission: the stale-digest check refuses the approval
             needle = " ".join(data.decode("utf-8", errors="replace").split())
             if not needle:
                 return False
@@ -3139,21 +3107,36 @@ class PlanModePlugin:
                                 while len(self._clarify_notes) > 256:
                                     self._clarify_notes.pop(next(iter(self._clarify_notes)))
                         else:
-                            self._approve_submission(state, submission, via="card" if card else "clarify", storage_key=_state_storage_key(state_key))
-                            if review_choice is not None and answer_label == review_choice:
-                                state["edit_review"] = {"key": "plan-mode-edit:" + secrets.token_hex(8),
-                                                        "path": submission["path"], "rev": submission["revision"],
-                                                        "approved_at": state["approved_at"],
-                                                        "approval_id": state.get("approval_id", "")}
-                                resume.remember(self.ctx.state, state, _utc_now(), edit_review=True)
-                            if (card or "approved_text" in self._levers() or "lean_craft" in self._note_levers()
-                                    or {"bridge_calls", "skill_policy", "edit_batch", "brief_final"} & self._note_levers()
-                                    or self._saved_plan_note(submission)):
-                                note = (self._saved_plan_note(submission) + f"The user approved plan rev {submission['revision']}. "
-                                        f"Implement it now: {self._execute_hint()}" + self._approved_excerpt(submission))
-                                self._clarify_notes[(state_key, call_id)] = (kwargs.get("result"), note)
-                                while len(self._clarify_notes) > 256:
-                                    self._clarify_notes.pop(next(iter(self._clarify_notes)))
+                            # Recheck visibility at answer time: the clarify guard defers to the stale check
+                            # for a changed or missing file, so restoring the original file before the
+                            # answer must not approve a plan that was never displayed.
+                            shown = bool(submission.get("shown_in_full")) or self._plan_shown_in_reply(
+                                state, submission, state_key, defer_stale=False)
+                            if not shown:
+                                submission["status"] = "stale"
+                                unshown = ("The plan was never shown in a visible chat message, so the approval did not apply. "
+                                           "Plan mode is still on; show the complete plan file verbatim and submit it again.")
+                                state["pending_note"] = unshown
+                                if card:
+                                    self._clarify_notes[(state_key, call_id)] = (kwargs.get("result"), unshown)
+                                    while len(self._clarify_notes) > 256:
+                                        self._clarify_notes.pop(next(iter(self._clarify_notes)))
+                            else:
+                                self._approve_submission(state, submission, via="card" if card else "clarify", storage_key=_state_storage_key(state_key))
+                                if review_choice is not None and answer_label == review_choice:
+                                    state["edit_review"] = {"key": "plan-mode-edit:" + secrets.token_hex(8),
+                                                            "path": submission["path"], "rev": submission["revision"],
+                                                            "approved_at": state["approved_at"],
+                                                            "approval_id": state.get("approval_id", "")}
+                                    resume.remember(self.ctx.state, state, _utc_now(), edit_review=True)
+                                if (card or "approved_text" in self._levers() or "lean_craft" in self._note_levers()
+                                        or {"bridge_calls", "skill_policy", "edit_batch", "brief_final"} & self._note_levers()
+                                        or self._saved_plan_note(submission)):
+                                    note = (self._saved_plan_note(submission) + f"The user approved plan rev {submission['revision']}. "
+                                            f"Implement it now: {self._execute_hint()}" + self._approved_excerpt(submission))
+                                    self._clarify_notes[(state_key, call_id)] = (kwargs.get("result"), note)
+                                    while len(self._clarify_notes) > 256:
+                                        self._clarify_notes.pop(next(iter(self._clarify_notes)))
                     else:
                         state.pop("review", None)
                         submission["status"] = "rejected"
