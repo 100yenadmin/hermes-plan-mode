@@ -1,5 +1,7 @@
 """The approval clarify is blocked until the plan itself appeared in a visible reply."""
 import json
+import re
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +13,7 @@ from test_plan_mode import session_env  # noqa: F401
 PLAN = ("# Parser plan\n\nChange parser.py and its caller cli.py. Add a behaviour test; "
         "run pytest tests/test_parser.py.\n")
 KEEP = "Keep planning"
+APPROVE = "Approve, auto-accept edits"
 
 
 @pytest.fixture(autouse=True)
@@ -43,11 +46,63 @@ def clarify(plugin, card, call_id="ask"):
     return plugin.pre_tool_call("clarify", ask_args(card), tool_call_id=call_id)
 
 
+def approve(plugin, card, call_id="ask"):
+    args = ask_args(card)
+    result = json.dumps({"responses": [{"question": card["clarify"]["question"],
+                                        "choices_offered": card["clarify"]["choices"],
+                                        "status": "answered", "user_response": APPROVE}],
+                         "outcome": "submitted"})
+    plugin.post_tool_call("clarify", args, tool_call_id=call_id, status="ok", result=result)
+    return result
+
+
+def submission_state(plugin):
+    return plugin._load_state("sk:unit-session").get("submission") or {}
+
+
+def shown_before_submit(make_plugin, session_env, tmp_path, monkeypatch):
+    """A visible reply carries the plan before plan_mode(action="submit") is called."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    session_env["HERMES_SESSION_PLATFORM"] = "telegram"
+    plugin = make_plugin("approval_card")
+    path = write_plan(plugin, PLAN)
+    visible(plugin, f"Aquí va el plan:\n```\n{PLAN}\n```")
+    assert plugin.pre_tool_call("plan_mode", {"action": "submit", "path": str(path)}, **IDS) is None
+    card = json.loads(plugin.tool({"action": "submit"}))
+    return plugin, path, card
+
+
+@pytest.fixture
+def commentary_config(monkeypatch, tmp_path):
+    pytest.importorskip("agent.history_commentary", reason="needs the host commentary helpers")
+    pytest.importorskip("hermes_cli.config_effective", reason="needs the host config helpers")
+    from hermes_cli import config_effective
+
+    config = {"display": {"show_commentary": True}}
+    path = tmp_path / "home" / "config.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(config), encoding="utf-8")
+    monkeypatch.setattr(config_effective, "load_user_config_effective", lambda *a, **k: config)
+    monkeypatch.setitem(sys.modules, "tui_gateway.server", SimpleNamespace(_active_config_path=lambda: path))
+    return config
+
+
+def post_codex_commentary(plugin, text):
+    items = [{"type": "message", "role": "assistant", "phase": phase,
+              "content": [{"type": "output_text", "text": chunk}]}
+             for phase, chunk in [("analysis", "PRIVATE REASONING"), ("commentary", text)]]
+    plugin.post_api_request(
+        assistant_message=SimpleNamespace(content="", codex_message_items=items, tool_calls=[]),
+        platform="telegram", provider="openai-codex", session_id="s")
+
+
 def test_blocked_without_any_visible_reply(submitted):
     plugin, _, card = submitted
     blocked = clarify(plugin, card)
-    assert blocked and blocked["action"] == "block"
-    assert "not been shown" in blocked["message"] and "verbatim" in blocked["message"]
+    assert blocked
+    assert blocked["action"] == "block"
+    assert "not been shown" in blocked["message"]
+    assert "verbatim" in blocked["message"]
 
 
 def test_tool_call_only_turn_does_not_count(submitted):
@@ -88,15 +143,32 @@ def test_missing_plan_file_is_left_to_the_stale_check(submitted):
     visible(plugin, PLAN)
     path.unlink()
     assert clarify(plugin, card) is None  # the stale-digest check refuses the approval on answer
+    approve(plugin, card)
+    assert submission_state(plugin).get("status") == "stale"
+
+
+def test_clarify_with_another_nonce_is_blocked(submitted):
+    plugin, _, card = submitted
+    visible(plugin, PLAN)
+    args = ask_args(card)
+    question = args["questions"][0]["question"]
+    tag = re.search(r"\[plan-mode [0-9a-f]+\]", question)
+    assert tag
+    args["questions"][0]["question"] = question.replace(tag.group(0), "[plan-mode 00000000]")
+    blocked = plugin.pre_tool_call("clarify", args, tool_call_id="ask")
+    assert blocked
+    assert blocked["action"] == "block"
+    assert "Use exactly these clarify args" in blocked["message"]
 
 
 def test_reply_from_another_activation_does_not_count(submitted):
-    plugin, path, card = submitted
-    visible(plugin, PLAN)
-    assert clarify(plugin, card) is None
+    plugin, _, card = submitted
     key = "sk:unit-session"
     plugin._visible_replies[key] = [("old-activation", " ".join(PLAN.split()))]
-    assert clarify(plugin, card, call_id="again")["action"] == "block"
+    blocked = clarify(plugin, card)
+    assert blocked
+    assert blocked["action"] == "block"
+    assert "not been shown" in blocked["message"]
 
 
 def test_reply_from_another_session_does_not_count(make_plugin, session_env, tmp_path,
@@ -114,13 +186,63 @@ def test_reply_from_another_session_does_not_count(make_plugin, session_env, tmp
     assert clarify(plugin, card)["action"] == "block"
 
 
-def test_codex_commentary_reply_with_plan_allows_approval(submitted):
-    pytest.importorskip("agent.history_commentary", reason="needs the host commentary helpers")
-    plugin, _, card = submitted
-    items = [{"type": "message", "role": "assistant", "phase": phase,
-              "content": [{"type": "output_text", "text": text}]}
-             for phase, text in [("analysis", "PRIVATE REASONING"), ("commentary", PLAN)]]
-    plugin.post_api_request(
-        assistant_message=SimpleNamespace(content="", codex_message_items=items, tool_calls=[]),
-        platform="telegram", provider="openai-codex", session_id="s")
+def test_plan_above_the_reply_retention_limit_can_be_shown(make_plugin, session_env, tmp_path,
+                                                           monkeypatch):
+    big = "# Big plan\n\n" + "x" * 400_001 + "\n"
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    session_env["HERMES_SESSION_PLATFORM"] = "telegram"
+    plugin = make_plugin("approval_card")
+    path = write_plan(plugin, big)
+    assert plugin.pre_tool_call("plan_mode", {"action": "submit", "path": str(path)}, **IDS) is None
+    card = json.loads(plugin.tool({"action": "submit"}))
+    visible(plugin, "Aquí va el plan:\n" + big)
     assert clarify(plugin, card) is None
+
+
+def test_delegated_child_reply_does_not_count(submitted, monkeypatch):
+    plugin, _, card = submitted
+    monkeypatch.setattr(pm, "_delegated_child", lambda: True)
+    visible(plugin, f"Aquí va el plan:\n```\n{PLAN}\n```")
+    blocked = clarify(plugin, card)
+    assert blocked
+    assert blocked["action"] == "block"
+    assert "not been shown" in blocked["message"]
+
+
+def test_plan_shown_before_submit_survives_later_replies(make_plugin, session_env, tmp_path,
+                                                         monkeypatch):
+    plugin, _, card = shown_before_submit(make_plugin, session_env, tmp_path, monkeypatch)
+    for _ in range(5):
+        visible(plugin, "sigo aquí")
+    assert clarify(plugin, card) is None
+
+
+def test_plan_shown_before_submit_survives_restart(make_plugin, session_env, tmp_path, monkeypatch):
+    plugin, _, card = shown_before_submit(make_plugin, session_env, tmp_path, monkeypatch)
+    restarted = pm.PlanModePlugin(plugin.ctx)
+    assert clarify(restarted, card) is None
+
+
+def test_plan_changed_after_submit_is_refused_on_answer(make_plugin, session_env, tmp_path,
+                                                        monkeypatch):
+    plugin, path, card = shown_before_submit(make_plugin, session_env, tmp_path, monkeypatch)
+    path.write_text(PLAN.replace("pytest", "pytest -x"), encoding="utf-8")
+    assert clarify(plugin, card) is None  # the reply guard defers to the stale-digest check
+    approve(plugin, card)
+    assert submission_state(plugin).get("status") == "stale"
+
+
+def test_codex_commentary_reply_with_plan_allows_approval(submitted, commentary_config):
+    plugin, _, card = submitted
+    post_codex_commentary(plugin, PLAN)
+    assert clarify(plugin, card) is None
+
+
+def test_hidden_codex_commentary_does_not_count(submitted, commentary_config):
+    plugin, _, card = submitted
+    commentary_config["display"]["show_commentary"] = False
+    post_codex_commentary(plugin, PLAN)
+    blocked = clarify(plugin, card)
+    assert blocked
+    assert blocked["action"] == "block"
+    assert "not been shown" in blocked["message"]

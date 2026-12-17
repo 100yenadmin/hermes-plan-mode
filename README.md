@@ -51,7 +51,9 @@ It works on every interactive Hermes surface (CLI, TUI, Desktop and the messagin
 - **One approval for the whole plan.** A card offers: approve and auto-accept edits, approve and review each file
   edit (each `write_file` and `patch`; shell commands keep Hermes' own approvals), or keep planning (Other sends feedback). Approval belongs to the exact plan you saw: if the plan changes, it
   asks again. The approval prompt is blocked until the complete plan text has appeared in a visible reply of the
-  session, so it cannot open for a plan you have not been shown. The classic profile and surfaces without a card use Hermes' own approval prompt.
+  session, or, when the local classic CLI displayed a short plan file inline (the `write_once` lever, a local
+  terminal and a plan short enough for the inline display), in that terminal display, so it cannot open for a plan
+  you have not been shown. The classic profile and surfaces without a card use Hermes' own approval prompt.
 - **It builds in the same turn** and tracks progress in a todo list. With Allow commits off (the default), terminal
   `git commit` and `git push` stay blocked while the plan runs, unless you ask for a commit. When the plan is done,
   the reply says so in one line.

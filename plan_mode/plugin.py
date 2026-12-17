@@ -10,6 +10,7 @@ the plugin load on older Hermes versions and refuse activation cleanly.
 from __future__ import annotations
 
 from collections import OrderedDict
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import difflib
@@ -557,6 +558,27 @@ def _reset_plan_once_visibility() -> None:
     """Clear the in-process session snapshots (for isolated tests)."""
     with _PLAN_ONCE_DISPLAY_LOCK:
         _PLAN_ONCE_DISPLAY_SNAPSHOTS.clear()
+
+
+def _commentary_display_visible() -> bool:
+    """Whether Hermes shows Codex commentary; fail closed when the host policy cannot be read."""
+    try:
+        from agent.history_commentary import visible_commentary  # noqa: F401
+        from hermes_cli.config import require_readable_config_before_write
+        from hermes_cli.config_effective import load_user_config_effective
+        from utils import is_truthy_value
+
+        path = sys.modules["tui_gateway.server"]._active_config_path()
+        require_readable_config_before_write(path)
+        config = load_user_config_effective(path, fail_closed=True)
+        display = config.get("display", {})
+        if not isinstance(display, dict):
+            return False
+        # Hermes reads this flag with bool() for the agent and is_truthy_value() for history; require both.
+        return (bool(display.get("show_commentary", True))
+                and bool(is_truthy_value(display.get("show_commentary", True))))
+    except Exception:
+        return False
 
 
 def _plan_once_visible(*, provider: str = "", codex: bool = False) -> bool:
@@ -2271,7 +2293,7 @@ class PlanModePlugin:
     def _visible_reply_text(assistant_message: Any, provider: str = "") -> str:
         """The public text of an assistant message as Hermes displays it; "" when the host cannot render it."""
         try:
-            def field(name):
+            def field(name: str) -> Any:
                 return (assistant_message.get(name) if isinstance(assistant_message, dict)
                         else getattr(assistant_message, name, None))
 
@@ -2283,7 +2305,7 @@ class PlanModePlugin:
                 text = _row_text(content)
             else:
                 text = ""
-            if codex:
+            if codex and _commentary_display_visible():
                 from agent.history_commentary import visible_commentary
                 try:  # public from Hermes 0.22; a private name before
                     from agent.history_commentary import commentary_items
@@ -2293,21 +2315,62 @@ class PlanModePlugin:
                 commentary = "\n\n".join(part for raw in parts if (part := visible_commentary(raw)))
                 text = "\n\n".join(part for part in (commentary, text) if part)
             if text:
-                try:
+                with suppress(Exception):  # unit-test hosts without Hermes; real hosts provide the stripper
                     from agent.agent_runtime_helpers import strip_think_blocks
                     text = strip_think_blocks(None, text)
-                except Exception:
-                    pass  # unit-test hosts without Hermes; real hosts provide the stripper
             return text.strip()
         except Exception:
             return ""
 
+    @staticmethod
+    def _plan_path_usable(state: dict[str, Any], path: Any) -> bool:
+        """Only read a plan back while it still resolves inside the fixed plans directory."""
+        plans_dir = state.get("plans_dir")
+        return (isinstance(path, str) and isinstance(plans_dir, str)
+                and _plans_dir_is_still_safe(plans_dir) and _path_is_inside(path, plans_dir))
+
+    @staticmethod
+    def _read_plan(path: str) -> tuple[str, str] | None:
+        """(sha256 hex, normalised text) for a plan up to 1 MiB; None when missing, unreadable or oversized."""
+        try:
+            with open(path, "rb") as stream:
+                data = stream.read(1024 * 1024 + 1)
+        except OSError:
+            return None
+        if len(data) > 1024 * 1024:
+            return None
+        return hashlib.sha256(data).hexdigest(), " ".join(data.decode("utf-8", errors="replace").split())
+
+    def _remember_shown_plans(self, key: str, state: dict[str, Any], text: str) -> None:
+        """Persist which plan digests of this activation appeared whole in a visible reply."""
+        activation = str(state.get("activation_id") or "")
+        if not activation:
+            return
+        known = state.get("shown_plans")
+        known = dict(known) if isinstance(known, dict) else {}
+        changed = False
+        for path in self._plan_files(state):
+            if not self._plan_path_usable(state, path):
+                continue
+            plan = self._read_plan(path)
+            if plan is None:
+                continue
+            digest, needle = plan
+            if needle and needle in text and known.get(digest) != activation:
+                known[digest] = activation
+                changed = True
+        if changed:
+            state["shown_plans"] = dict(list(known.items())[-8:])
+            self._save_state(key, state)
+
     def _remember_visible_reply(self, assistant_message: Any, kwargs: dict[str, Any]) -> None:
         """Record public reply text per active session, for the plan-shown approval check."""
         try:
+            if _delegated_child():
+                return  # a child shares the parent's key; its reply is not the parent's public reply
             text = " ".join(self._visible_reply_text(
                 assistant_message, str(kwargs.get("provider") or "")).split())
-            if not text or len(text) > 400_000:
+            if not text:
                 return
             identity = derive_session_identity(str(kwargs.get("platform") or ""))
             if not identity.key or identity.unsupported or identity.non_cli_without_key:
@@ -2316,29 +2379,26 @@ class PlanModePlugin:
                 key, state = self._state_for_hook(identity)
                 if not key or not state.get("active"):
                     return
-                entries = self._visible_replies.setdefault(key, [])
-                entries.append((str(state.get("activation_id") or ""), text))
-                del entries[:-4]
-                while len(self._visible_replies) > 32:
-                    self._visible_replies.pop(next(iter(self._visible_replies)))
-                submission = state.get("submission") or {}
                 activation = str(state.get("activation_id") or "")
+                # Match the pending plan with the whole text, before the retention limit can drop an oversized reply.
+                submission = state.get("submission") or {}
                 path = submission.get("path")
-                if (submission.get("status") == "awaiting" and submission.get("shown_in_reply") != activation
-                        and isinstance(path, str) and path):
-                    try:
-                        with open(path, "rb") as stream:
-                            data = stream.read(1024 * 1024 + 1)
-                    except OSError:
-                        data = None
-                    if data is not None and len(data) <= 1024 * 1024:
-                        digest = submission.get("digest")
-                        if (not isinstance(digest, str) or not digest
-                                or hashlib.sha256(data).hexdigest() == digest):
-                            needle = " ".join(data.decode("utf-8", errors="replace").split())
-                            if needle and needle in text:
-                                submission["shown_in_reply"] = activation
-                                self._save_state(key, state)
+                if (activation and submission.get("status") == "awaiting"
+                        and submission.get("shown_in_reply") != activation
+                        and isinstance(path, str) and self._plan_path_usable(state, path)):
+                    plan = self._read_plan(path)
+                    digest = submission.get("digest")
+                    if (plan is not None and plan[1] and plan[1] in text
+                            and (not isinstance(digest, str) or not digest or plan[0] == digest)):
+                        submission["shown_in_reply"] = activation
+                        self._save_state(key, state)
+                self._remember_shown_plans(key, state, text)
+                if len(text) <= 400_000:  # the cache stays bounded; oversized replies were matched above
+                    entries = self._visible_replies.setdefault(key, [])
+                    entries.append((activation, text))
+                    del entries[:-4]
+                    while len(self._visible_replies) > 32:
+                        self._visible_replies.pop(next(iter(self._visible_replies)))
         except Exception:
             return
 
@@ -2346,10 +2406,10 @@ class PlanModePlugin:
         """True only when the plan's own text appeared in a visible reply of this activation."""
         try:
             activation = str(state.get("activation_id") or "")
-            if submission.get("shown_in_reply") == activation:
+            if activation and submission.get("shown_in_reply") == activation:
                 return True
             path = submission.get("path")
-            if not isinstance(path, str) or not path:
+            if not isinstance(path, str) or not self._plan_path_usable(state, path):
                 return False
             try:
                 with open(path, "rb") as stream:
@@ -2373,6 +2433,8 @@ class PlanModePlugin:
     def post_api_request(self, assistant_message: Any = None, **kwargs: Any) -> None:
         """Capture only public reply text, paired with dispatch's effective call IDs."""
         self._remember_visible_reply(assistant_message, kwargs)
+        if _delegated_child():
+            return  # a child shares the parent's key; never capture its reply for the parent
         if "plan_once" not in self._levers():
             return
         try:
@@ -2640,10 +2702,18 @@ class PlanModePlugin:
         rule_key = make_rule_key(state.get("activation_id") or "", revision, digest)
         self._forget_submission(state)
         state["revision"] = revision
+        activation = str(state.get("activation_id") or "")
+        shown_plans = state.get("shown_plans")
+        needle = " ".join(text.split())
+        shown = bool(activation) and bool(needle) and (
+            (isinstance(shown_plans, dict) and shown_plans.get(digest) == activation)
+            or any(act == activation and needle in cached
+                   for act, cached in self._visible_replies.get(state_key, [])))
         state["submission"] = {
             "revision": revision, "digest": digest, "path": path, "rule_key": rule_key,
             "tool_call_id": tool_call_id or None, "status": "pending", "submitted_at": _utc_now(),
             "shown_in_full": self._shown_in_full(state, path, digest),
+            "shown_in_reply": activation if shown else None,
         }
         storage_key = _state_storage_key(state_key)
         if self._card_path(storage_key):
