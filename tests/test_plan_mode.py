@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 from types import ModuleType
 
 import pytest
@@ -68,6 +69,13 @@ def session_env(monkeypatch):
     monkeypatch.setattr(plugin_mod, "_session_reader", lambda: lambda key, default="": values.get(key, default))
     monkeypatch.setattr(plugin_mod, "_runtime_cwd_reader", lambda: None)
     return values
+
+
+def show_plan(plugin, path, *, platform="cli"):
+    """Simulate a visible assistant reply containing the plan file's own text (required before approval)."""
+    plugin.post_api_request(
+        assistant_message={"content": Path(path).read_text(encoding="utf-8"), "tool_calls": []},
+        platform=platform, session_id="s")
 
 
 @pytest.fixture(params=["classic", "lean"])
@@ -2871,6 +2879,7 @@ def clarify_plan(plugin, submitted_plan):
     result = _submit_result(plugin)
     block = plugin._load_state("sk:unit-session")["submission"]["clarify"]
     assert result["clarify"] == {"question": block["question"], "choices": block["choices"]}
+    show_plan(plugin, plugin._load_state("sk:unit-session")["submission"]["path"])
     return block
 
 
@@ -3134,6 +3143,7 @@ def test_v034_clarify_transition_updates_linked_ui_command_state(plugin, session
     result = _submit_result(plugin)
     block = plugin._load_state("ui:clarify-tab")["submission"]["clarify"]
     assert result["clarify"]["question"] == block["question"]
+    show_plan(plugin, plugin._load_state("ui:clarify-tab")["submission"]["path"])
     assert _ask_clarify(plugin, block) is None
     _answer_clarify(plugin, block, block["choices"][0])
     for key in ("ui:clarify-tab", "sk:unit-session"):
@@ -3309,6 +3319,7 @@ def test_035_commits_off_clarify_approval_then_pointer(plugin, submitted_plan):
     result = _submit_result(plugin)
     assert NO_COMMITS in result["message"]
     block = plugin._load_state("sk:unit-session")["submission"]["clarify"]
+    show_plan(plugin, plugin._load_state("sk:unit-session")["submission"]["path"])
     assert plugin.pre_tool_call("clarify", _clarify_args(block), tool_call_id="clarify-1") is None
     _answer_clarify(plugin, block, block["choices"][0], status="answered")
     assert plugin._load_state("sk:unit-session")["phase"] == "executing"
