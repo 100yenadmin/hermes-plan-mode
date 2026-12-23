@@ -4,8 +4,8 @@
 
 - **LCM's memory look-ups work while planning** (#128). `lcm_recall`, `lcm_grep`, `lcm_describe` and `lcm_expand` are
   allowed by default, so the agent can check an earlier agreement before it writes the plan. LCM's other tools stay
-  blocked. With LCM's embeddings on, a look-up can send the search text to your embedding provider, and in LCM-X start a
-  model download; see the README.
+  blocked. Depending on LCM's settings, a look-up can send the search text and excerpts of old messages to your embedding
+  provider, or start a model download; the README lists what they do.
 - **Tested on Hermes 1.0.8** (#131). CI now runs the suite on it. The tests that use Hermes internals that moved now
   work on old and new versions.
 

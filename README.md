@@ -899,10 +899,16 @@ Checked on Hermes 0.23.3 (classic CLI) with plan-mode 1.6.0, Promise Keeper 0.1.
 
 - **LCM-X and hermes-lcm** (code read at LCM-X 0.34.1 and hermes-lcm 1.0.0-rc.1) keep the agent's long-term memory of
   your chats. The agent can use their look-ups `lcm_recall`, `lcm_grep`, `lcm_describe` and `lcm_expand` while planning;
-  their other tools stay blocked. The look-ups change none of your files or settings, but they do more than read:
-  - Before every look-up, LCM stores the current chat's new messages in its own database, as it does with all its tools.
-  - With LCM's embeddings on, `lcm_recall` and `lcm_grep` can send the search text to the embedding provider you set up
-    there. In LCM-X they can also start a background download of its local embedding model.
+  their other tools stay blocked. The look-ups don't touch your project files or settings, but they do more than read:
+  - **What LCM stores:** before a look-up, LCM normally saves the chat's new messages, as it does with most of its tools.
+    They go into its own database; large tool outputs and embedded media can go into its own separate files.
+  - **What can leave your machine:** if you use a cloud embedding provider in LCM, `lcm_recall` and `lcm_grep` can send it
+    the search text. With LCM's Voyage reranking on (off by default), `lcm_recall` also sends excerpts of the old messages
+    it found.
+  - **What can be downloaded:** in LCM-X, `lcm_recall` and `lcm_grep` can start a background download of its local embedding
+    model (local embeddings are on by default there). Both plugins can fetch their tokenizer data on first use.
+
+  Plan mode has no setting to block these four; control the sending and downloads in LCM's own settings.
 - **HeartBeat** (checked on Hermes 1.0.8 with HeartBeat 0.6.8) wakes the agent for reminders through its `pulse` tool.
   While planning that tool is blocked, so a reminder that comes due runs without a message to you and counts as done.
   `extra_allowed_tools: ["pulse:respond", "pulse:list"]` lets a due reminder answer. The agent's own calls to set, change or
