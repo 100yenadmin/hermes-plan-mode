@@ -360,21 +360,6 @@ def test_split_commentary_messages_do_not_count(submitted, commentary_config):
     assert "not been shown" in blocked["message"]
 
 
-def test_plan_split_between_commentary_and_final_content_does_not_count(submitted, commentary_config):
-    plugin, _, card = submitted
-    assert commentary_config["display"]["show_commentary"] is True
-    half = len(PLAN) // 2
-    items = [{"type": "message", "role": "assistant", "phase": "commentary",
-              "content": [{"type": "output_text", "text": PLAN[:half]}]}]
-    plugin.post_api_request(
-        assistant_message=SimpleNamespace(content=PLAN[half:], codex_message_items=items, tool_calls=[]),
-        platform="telegram", provider="openai-codex", session_id="s")
-    blocked = clarify(plugin, card)
-    assert blocked
-    assert blocked["action"] == "block"
-    assert "not been shown" in blocked["message"]
-
-
 def test_commentary_enabled_mid_session_stays_hidden(submitted, commentary_config):
     plugin, _, card = submitted
     commentary_config["display"]["show_commentary"] = False

@@ -2389,9 +2389,9 @@ class PlanModePlugin:
                 elif not ("clarify" in names or _reply_displays_interim(platform)):
                     text = ""  # interim off and not clarify: Hermes drops this prose, even when the API call streamed
                 else:
-                    text = "\x00".join(part for part in (commentary, text) if part)
+                    text = "\n\n".join(part for part in (commentary, text) if part)
             else:
-                text = "\x00".join(part for part in (commentary, text) if part)
+                text = "\n\n".join(part for part in (commentary, text) if part)
             if text:
                 with suppress(Exception):  # unit-test hosts without Hermes; real hosts provide the stripper
                     from agent.agent_runtime_helpers import strip_think_blocks
