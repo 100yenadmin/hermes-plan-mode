@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.0 - 2026-12-24
 
 - **LCM's memory look-ups work while planning** (#128). `lcm_recall`, `lcm_grep`, `lcm_describe` and `lcm_expand` are
   allowed by default, so the agent can check an earlier agreement before it writes the plan. LCM's other tools stay
