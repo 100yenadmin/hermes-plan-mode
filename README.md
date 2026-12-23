@@ -281,6 +281,8 @@ and the planning turn note tells the model to search for `plan_mode` if it is no
 - web research: `web_search`, `web_extract`;
 - skills and history: `skills_list`, `session_search`, and `skill_view` while Hermes reports `skills.inline_shell`
   off (the default);
+- memory look-ups of the LCM plugins: `lcm_recall`, `lcm_grep`, `lcm_describe`, `lcm_expand` (see
+  [Works with other plugins](#works-with-other-plugins) for what they do besides reading);
 - planning and user input: `todo_list`, `clarify`, `plan_mode`;
 - Tool Search: `tool_search` and `tool_describe` (calls made through `tool_call` are checked as the inner tool);
 - media and browser reads: `vision_analyze`, `video_analyze`, `browser_snapshot`, `browser_get_images`,
@@ -895,6 +897,12 @@ Checked on Hermes 0.23.3 (classic CLI) with plan-mode 1.6.0, Promise Keeper 0.1.
           extra_allowed_tools: [canvas_draw, canvas_update, canvas_get, canvas_next]
   ```
 
+- **LCM-X and hermes-lcm** (code read at LCM-X 0.34.1 and hermes-lcm 1.0.0-rc.1) keep the agent's long-term memory of
+  your chats. The agent can use their look-ups `lcm_recall`, `lcm_grep`, `lcm_describe` and `lcm_expand` while planning;
+  their other tools stay blocked. The look-ups change none of your files or settings, but they do more than read:
+  - Before every look-up, LCM stores the current chat's new messages in its own database, as it does with all its tools.
+  - With LCM's embeddings on, `lcm_recall` and `lcm_grep` can send the search text to the embedding provider you set up
+    there. In LCM-X they can also start a background download of its local embedding model.
 - **HeartBeat** (checked on Hermes 1.0.8 with HeartBeat 0.6.8) wakes the agent for reminders through its `pulse` tool.
   While planning that tool is blocked, so a reminder that comes due runs without a message to you and counts as done.
   `extra_allowed_tools: ["pulse:respond", "pulse:list"]` lets a due reminder answer. The agent's own calls to set, change or
