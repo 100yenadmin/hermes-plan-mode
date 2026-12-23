@@ -2368,7 +2368,6 @@ class PlanModePlugin:
                 else:
                     names.append(str(getattr(function, "name", "") or ""))
             platform = str(kwargs.get("platform") or "")
-            streamed = kwargs.get("first_chunk_at") is not None
             commentary = ""
             commentary_items_present = False
             if codex:
@@ -2387,8 +2386,8 @@ class PlanModePlugin:
             if tool_calls:
                 if commentary_items_present:
                     text = commentary  # Hermes shows the commentary, not the partial final content
-                elif not (streamed or "clarify" in names or _reply_displays_interim(platform)):
-                    text = ""  # interim off, not streamed and not clarify: Hermes drops this prose
+                elif not ("clarify" in names or _reply_displays_interim(platform)):
+                    text = ""  # interim off and not clarify: Hermes drops this prose, even when the API call streamed
                 else:
                     text = "\n\n".join(part for part in (commentary, text) if part)
             else:
@@ -2463,17 +2462,6 @@ class PlanModePlugin:
         """True when the plan was shown in a visible reply of this activation."""
         activation = str(state.get("activation_id") or "")
         return bool(activation) and submission.get("shown_in_reply") == activation
-
-    def _plan_file_stale(self, state: dict, submission: dict) -> bool:
-        """True when the submitted plan file is missing, unreadable, or differs from the submitted digest."""
-        path = submission.get("path")
-        if not isinstance(path, str) or not self._plan_path_usable(state, path):
-            return False
-        plan = self._read_plan(path)
-        if plan is None:
-            return True
-        digest = submission.get("digest")
-        return isinstance(digest, str) and bool(digest) and plan[0] != digest
 
     def post_api_request(self, assistant_message: Any = None, **kwargs: Any) -> None:
         """Capture only public reply text, paired with dispatch's effective call IDs."""
@@ -2939,13 +2927,7 @@ class PlanModePlugin:
                             or [item.strip() for item in choices] != clarify["choices"]):
                         return blocked
                     if not submission.get("shown_in_full") and not self._plan_shown_in_reply(state, submission):
-                        if self._plan_file_stale(state, submission):
-                            # The file was already missing or changed before the card opened. Remember it so restoring
-                            # the original file before the answer cannot turn a stale submission into an approval.
-                            if not submission.get("stale_deferred"):
-                                submission["stale_deferred"] = True
-                                self._save_state(state_key, state)
-                        elif not submission.get("shown_guard_blocked"):
+                        if not submission.get("shown_guard_blocked"):
                             # Block the first approval attempt of this plan revision; the next one goes through,
                             # so an exact-match miss costs one repeated plan instead of a stuck approval.
                             submission["shown_guard_blocked"] = submission.get("revision")
@@ -3080,7 +3062,7 @@ class PlanModePlugin:
                             digest = plan_digest(submission["path"])[0]
                         except (OSError, ValueError):
                             digest = None  # a deleted or unreadable plan is stale, not silently left awaiting
-                        if digest != submission["digest"] or submission.get("stale_deferred"):
+                        if digest != submission["digest"]:
                             submission["status"] = "stale"
                             state["pending_note"] = self._stale_note(submission["revision"])
                             if card:

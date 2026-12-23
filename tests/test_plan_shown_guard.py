@@ -164,24 +164,32 @@ def test_missing_plan_file_is_left_to_the_stale_check(submitted):
     assert submission_state(plugin).get("status") == "stale"
 
 
-def test_unshown_plan_changed_then_restored_is_still_stale(submitted):
+@pytest.mark.parametrize("change", ["edit", "delete"])
+def test_unshown_changed_plan_is_blocked_once_then_stale(submitted, change):
     plugin, path, card = submitted
-    path.write_text(PLAN.replace("pytest", "pytest -x"), encoding="utf-8")
-    assert clarify(plugin, card) is None  # the stale-digest check owns this submission
-    assert submission_state(plugin).get("stale_deferred") is True
-    path.write_text(PLAN, encoding="utf-8")
-    approve(plugin, card)
-    assert submission_state(plugin).get("status") == "stale"
-
-
-def test_unshown_plan_deleted_then_restored_is_still_stale(submitted):
-    plugin, path, card = submitted
-    path.unlink()
+    if change == "edit":
+        path.write_text(PLAN.replace("pytest", "pytest -x"), encoding="utf-8")
+    else:
+        path.unlink()
+    assert "not been shown" in clarify(plugin, card)["message"]
     assert clarify(plugin, card) is None
-    assert submission_state(plugin).get("stale_deferred") is True
-    path.write_text(PLAN, encoding="utf-8")
     approve(plugin, card)
     assert submission_state(plugin).get("status") == "stale"
+
+
+@pytest.mark.parametrize("change", ["edit", "delete"])
+def test_restored_and_shown_plan_can_be_approved(submitted, change):
+    plugin, path, card = submitted
+    if change == "edit":
+        path.write_text(PLAN.replace("pytest", "pytest -x"), encoding="utf-8")
+    else:
+        path.unlink()
+    assert clarify(plugin, card)["action"] == "block"
+    path.write_text(PLAN, encoding="utf-8")
+    visible(plugin, PLAN)
+    assert clarify(plugin, card) is None
+    approve(plugin, card)
+    assert plugin._load_state("sk:unit-session").get("phase") == "executing"
 
 
 def test_block_message_is_plain_and_does_not_offer_a_retry(submitted):
@@ -376,11 +384,11 @@ def test_tool_call_prose_dropped_without_interim_or_streaming(submitted, monkeyp
     assert "not been shown" in blocked["message"]
 
 
-def test_streamed_tool_call_prose_counts(submitted, monkeypatch):
+def test_streamed_but_hidden_tool_call_prose_does_not_count(submitted, monkeypatch):
     plugin, _, card = submitted
     monkeypatch.setattr(pm, "_reply_displays_interim", lambda *_, **__: False)
     tool_message(plugin, PLAN, READ_CALL, first_chunk_at=1.0)
-    assert clarify(plugin, card) is None
+    assert clarify(plugin, card)["action"] == "block"
 
 
 def test_tool_call_prose_counts_with_interim_messages(submitted, monkeypatch):
