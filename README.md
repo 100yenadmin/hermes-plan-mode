@@ -50,11 +50,13 @@ It works on every interactive Hermes surface (CLI, TUI, Desktop and the messagin
   before every plan.
 - **One approval for the whole plan.** A card offers: approve and auto-accept edits, approve and review each file
   edit (each `write_file` and `patch`; shell commands keep Hermes' own approvals), or keep planning (Other sends feedback). Approval belongs to the exact plan you saw: if the plan changes, it
-  asks again. After `submit`, the first approval prompt is blocked if the complete plan text has not appeared in a
-  visible reply of the session (or, when the local classic CLI displayed a short plan file inline: the `write_once`
-  lever, a local terminal and a plan short enough for the inline display, in that terminal display); the next attempt
-  is allowed, so a plan printed with small differences does not get stuck. The classic profile and surfaces without a
-  card use Hermes' own approval prompt.
+  asks again. The classic profile and surfaces without a card use Hermes' own approval prompt.
+- **You see the plan before the card.** Some models' longer messages between two tool calls never reach the chat (Claude
+  Opus 5.5 and newer return only a summary of them). If the plan's text was not in a visible reply, plan mode sends the
+  submitted plan file to the chat itself, in up to 12 messages, and then opens the card. This works on Telegram,
+  Discord, Slack, Mattermost, WhatsApp, Signal, Teams and BlueBubbles with Hermes 0.23 or newer. Elsewhere, or if a message does not
+  arrive, the card is held back once per plan revision and the agent is asked to show the plan. The next card opens
+  either way and says how to read the plan. A short plan that the classic CLI displayed in full counts as seen.
 - **It builds in the same turn** and tracks progress in a todo list. With Allow commits off (the default), terminal
   `git commit` and `git push` stay blocked while the plan runs, unless you ask for a commit. When the plan is done,
   the reply says so in one line.
@@ -758,6 +760,9 @@ Claude Code (Opus 5.5, a different model) is shown for context only:
 
 ## Known limitations
 
+- **The plan can land beside the card's thread.** When plan mode sends the plan itself, Hermes uses the thread the session
+  started in. In Discord auto-threads through a relay, and in Slack or Mattermost direct messages with changed thread
+  settings, the card can open in another thread of the same conversation.
 - **The agent can skip the approval card** when you say not to ask questions
   ([#19](https://github.com/100yenadmin/hermes-plan-mode/issues/19)); the turn-end `/planmode approve` pointer is the fallback.
 - **Blocked calls are not shown by Hermes while they happen.** When plan mode stops a tool call, Hermes prints nothing

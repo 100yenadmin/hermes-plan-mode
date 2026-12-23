@@ -2,12 +2,11 @@
 
 ## Unreleased
 
-- **Approval waits for the plan to be shown** (#124). After `plan_mode(action="submit")`, the first approval `clarify`
-  (card or prompt) of each plan revision is blocked when the plan file's own text has not appeared complete in a
-  visible assistant reply of the same activation (a recent reply shown before `submit` counts too). The
-  next attempt is allowed, so a plan printed with small differences does not get stuck; `shown_in_full` (the local
-  classic CLI inline display) counts as shown, and the existing stale-digest check still refuses a changed or missing
-  plan.
+- **You see the plan before the approval card** (#124). Some models' longer messages between two tool calls never reach
+  the chat, so the card could open for a plan you had not seen. Now plan mode sends the submitted plan to the chat itself
+  when it was not in a visible reply (Telegram, Discord, Slack, Mattermost, WhatsApp, Signal, Teams, BlueBubbles).
+  Elsewhere, or when sending fails, the card is held back once per plan revision, the agent is asked to show the plan,
+  and the next card says how to read it. An approval you clicked is never refused because of this check.
 
 ## 1.9.0 - 2026-12-24
 
