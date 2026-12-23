@@ -2382,7 +2382,8 @@ class PlanModePlugin:
                 # API streaming (first_chunk_at) is not commentary delivery: without interim messages Hermes
                 # routes codex commentary to the hidden reasoning channel, so require the interim display path.
                 if parts and _commentary_display_visible(platform) and _reply_displays_interim(platform):
-                    commentary = "\n\n".join(part for raw in parts if (part := visible_commentary(raw)))
+                    # Keep item boundaries: whitespace collapse must not join two separate messages into one plan match.
+                    commentary = "\x00".join(part for raw in parts if (part := visible_commentary(raw)))
             if tool_calls:
                 if commentary_items_present:
                     text = commentary  # Hermes shows the commentary, not the partial final content
@@ -2459,23 +2460,20 @@ class PlanModePlugin:
             return
 
     def _plan_shown_in_reply(self, state: dict, submission: dict) -> bool:
-        """True when the plan was shown in a visible reply of this activation (or the stale check owns it)."""
-        try:
-            activation = str(state.get("activation_id") or "")
-            if activation and submission.get("shown_in_reply") == activation:
-                return True
-            path = submission.get("path")
-            if not isinstance(path, str) or not self._plan_path_usable(state, path):
-                return False
-            plan = self._read_plan(path)
-            if plan is None:
-                return True  # missing or unreadable: the stale-digest check refuses the approval itself
-            digest = submission.get("digest")
-            if isinstance(digest, str) and digest and plan[0] != digest:
-                return True  # plan changed after submission: the stale-digest check refuses the approval
+        """True when the plan was shown in a visible reply of this activation."""
+        activation = str(state.get("activation_id") or "")
+        return bool(activation) and submission.get("shown_in_reply") == activation
+
+    def _plan_file_stale(self, state: dict, submission: dict) -> bool:
+        """True when the submitted plan file is missing, unreadable, or differs from the submitted digest."""
+        path = submission.get("path")
+        if not isinstance(path, str) or not self._plan_path_usable(state, path):
             return False
-        except Exception:
-            return False
+        plan = self._read_plan(path)
+        if plan is None:
+            return True
+        digest = submission.get("digest")
+        return isinstance(digest, str) and bool(digest) and plan[0] != digest
 
     def post_api_request(self, assistant_message: Any = None, **kwargs: Any) -> None:
         """Capture only public reply text, paired with dispatch's effective call IDs."""
@@ -2941,18 +2939,22 @@ class PlanModePlugin:
                             or [item.strip() for item in choices] != clarify["choices"]):
                         return blocked
                     if not submission.get("shown_in_full") and not self._plan_shown_in_reply(state, submission):
-                        if not submission.get("shown_guard_blocked"):
+                        if self._plan_file_stale(state, submission):
+                            # The file was already missing or changed before the card opened. Remember it so restoring
+                            # the original file before the answer cannot turn a stale submission into an approval.
+                            if not submission.get("stale_deferred"):
+                                submission["stale_deferred"] = True
+                                self._save_state(state_key, state)
+                        elif not submission.get("shown_guard_blocked"):
                             # Block the first approval attempt of this plan revision; the next one goes through,
                             # so an exact-match miss costs one repeated plan instead of a stuck approval.
                             submission["shown_guard_blocked"] = submission.get("revision")
                             self._save_state(state_key, state)
-                            return _block_message(
-                                PLAN_MODE_TOOL,
-                                f"The approval card for plan rev {submission.get('revision')} was blocked: the plan "
-                                "text has not been shown in a visible chat message. Send ONE assistant message "
-                                "containing the complete plan file verbatim (no summary, no truncation), then call "
-                                "clarify again with exactly the same question and choices; the next attempt is allowed.",
-                            )
+                            return {"action": "block", "message":
+                                    f"The approval card for plan rev {submission.get('revision')} was blocked: the plan "
+                                    "text has not been shown in a visible chat message. Send ONE assistant message "
+                                    "containing the complete plan file verbatim (no summary, no truncation), then call "
+                                    "clarify again with exactly the same question and choices."}
                     call_id = str(kwargs.get("tool_call_id") or "")
                     card = submission.get("card") and "approval_card" in self._levers()
                     live = clarify.get("tool_call_id")
@@ -3078,7 +3080,7 @@ class PlanModePlugin:
                             digest = plan_digest(submission["path"])[0]
                         except (OSError, ValueError):
                             digest = None  # a deleted or unreadable plan is stale, not silently left awaiting
-                        if digest != submission["digest"]:
+                        if digest != submission["digest"] or submission.get("stale_deferred"):
                             submission["status"] = "stale"
                             state["pending_note"] = self._stale_note(submission["revision"])
                             if card:

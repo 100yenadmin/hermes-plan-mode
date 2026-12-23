@@ -164,6 +164,34 @@ def test_missing_plan_file_is_left_to_the_stale_check(submitted):
     assert submission_state(plugin).get("status") == "stale"
 
 
+def test_unshown_plan_changed_then_restored_is_still_stale(submitted):
+    plugin, path, card = submitted
+    path.write_text(PLAN.replace("pytest", "pytest -x"), encoding="utf-8")
+    assert clarify(plugin, card) is None  # the stale-digest check owns this submission
+    assert submission_state(plugin).get("stale_deferred") is True
+    path.write_text(PLAN, encoding="utf-8")
+    approve(plugin, card)
+    assert submission_state(plugin).get("status") == "stale"
+
+
+def test_unshown_plan_deleted_then_restored_is_still_stale(submitted):
+    plugin, path, card = submitted
+    path.unlink()
+    assert clarify(plugin, card) is None
+    assert submission_state(plugin).get("stale_deferred") is True
+    path.write_text(PLAN, encoding="utf-8")
+    approve(plugin, card)
+    assert submission_state(plugin).get("status") == "stale"
+
+
+def test_block_message_is_plain_and_does_not_offer_a_retry(submitted):
+    plugin, _, card = submitted
+    blocked = clarify(plugin, card)
+    assert blocked["message"].startswith("The approval card")
+    assert "plan_mode is blocked until you approve" not in blocked["message"]
+    assert "next attempt" not in blocked["message"].lower()
+
+
 def test_clarify_with_another_nonce_is_blocked(submitted):
     plugin, _, card = submitted
     visible(plugin, PLAN)
@@ -178,10 +206,17 @@ def test_clarify_with_another_nonce_is_blocked(submitted):
     assert "Use exactly these clarify args" in blocked["message"]
 
 
-def test_reply_from_another_activation_does_not_count(submitted):
-    plugin, _, card = submitted
+def test_reply_from_another_activation_does_not_count(make_plugin, session_env, tmp_path,
+                                                      monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    session_env["HERMES_SESSION_PLATFORM"] = "telegram"
+    plugin = make_plugin("approval_card")
     key = "sk:unit-session"
     plugin._visible_replies[key] = [("old-activation", " ".join(PLAN.split()))]
+    path = write_plan(plugin, PLAN)
+    assert plugin.pre_tool_call("plan_mode", {"action": "submit", "path": str(path)}, **IDS) is None
+    card = json.loads(plugin.tool({"action": "submit"}))
+    assert not submission_state(plugin).get("shown_in_reply")
     blocked = clarify(plugin, card)
     assert blocked
     assert blocked["action"] == "block"
@@ -299,6 +334,21 @@ def test_hidden_codex_commentary_does_not_count(submitted, commentary_config):
     assert "not been shown" in blocked["message"]
 
 
+def test_split_commentary_messages_do_not_count(submitted, commentary_config):
+    plugin, _, card = submitted
+    half = len(PLAN) // 2
+    items = [{"type": "message", "role": "assistant", "phase": "commentary",
+              "content": [{"type": "output_text", "text": part}]}
+             for part in (PLAN[:half], PLAN[half:])]
+    plugin.post_api_request(
+        assistant_message=SimpleNamespace(content="", codex_message_items=items, tool_calls=[]),
+        platform="telegram", provider="openai-codex", session_id="s")
+    blocked = clarify(plugin, card)
+    assert blocked
+    assert blocked["action"] == "block"
+    assert "not been shown" in blocked["message"]
+
+
 def test_commentary_enabled_mid_session_stays_hidden(submitted, commentary_config):
     plugin, _, card = submitted
     commentary_config["display"]["show_commentary"] = False
@@ -306,10 +356,10 @@ def test_commentary_enabled_mid_session_stays_hidden(submitted, commentary_confi
     assert clarify(plugin, card)["action"] == "block"  # the session snapshot records the flag off
     commentary_config["display"]["show_commentary"] = True
     post_codex_commentary(plugin, PLAN)
-    blocked = clarify(plugin, card)
-    assert blocked
-    assert blocked["action"] == "block"
-    assert "not been shown" in blocked["message"]
+    assert submission_state(plugin).get("shown_in_reply") is None
+    assert not any(" ".join(PLAN.split()) in text
+                   for _, text in plugin._visible_replies.get("sk:unit-session", []))
+    assert clarify(plugin, card) is None  # the second attempt is allowed, but the commentary still does not count
 
 
 READ_CALL = [{"id": "call-1", "function": {"name": "read_file"}}]
