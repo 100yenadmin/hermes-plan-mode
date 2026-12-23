@@ -470,6 +470,121 @@ def test_activation_refuses_symlinked_plan_root_component(
     assert "Plan mode: off" in plugin.command("status")
 
 
+def test_activation_falls_back_to_hermes_home_when_cwd_is_read_only(
+    plugin, session_env, tmp_path, monkeypatch, caplog
+):
+    ro_cwd = tmp_path / "ro-cwd"
+    ro_cwd.mkdir()
+    hermes_home = tmp_path / "hermes-home"
+    hermes_home.mkdir()
+    session_env["TERMINAL_CWD"] = str(ro_cwd)
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+    real_makedirs = os.makedirs
+    ro_prefix = os.path.realpath(str(ro_cwd))
+
+    def fail_ro_cwd(path, exist_ok=False):
+        if str(path).startswith(ro_prefix):
+            raise OSError(30, "Read-only file system", str(path))
+        return real_makedirs(path, exist_ok=exist_ok)
+
+    monkeypatch.setattr(os, "makedirs", fail_ro_cwd)
+
+    with caplog.at_level("WARNING"):
+        response = plugin.command("on")
+
+    expected_plans = os.path.join(os.path.realpath(str(hermes_home)), "plans")
+    assert "Plan mode is on" in response
+    assert expected_plans in response
+    assert os.path.isdir(expected_plans)
+    assert plugin.pre_tool_call("write_file", {"path": os.path.join(expected_plans, "plan.md")}) is None
+    assert "falling back to" in caplog.text
+
+
+def test_builtin_plan_auto_activates_with_fallback_on_read_only_cwd(
+    plugin, session_env, tmp_path, monkeypatch
+):
+    ro_cwd = tmp_path / "ro-cwd"
+    ro_cwd.mkdir()
+    hermes_home = tmp_path / "hermes-home"
+    hermes_home.mkdir()
+    session_env["TERMINAL_CWD"] = str(ro_cwd)
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+    real_makedirs = os.makedirs
+    ro_prefix = os.path.realpath(str(ro_cwd))
+
+    def fail_ro_cwd(path, exist_ok=False):
+        if str(path).startswith(ro_prefix):
+            raise OSError(30, "Read-only file system", str(path))
+        return real_makedirs(path, exist_ok=exist_ok)
+
+    monkeypatch.setattr(os, "makedirs", fail_ro_cwd)
+
+    result = plugin.pre_llm_call(user_message=_BUILTIN_PROMPT)
+    expected_plans = os.path.join(os.path.realpath(str(hermes_home)), "plans")
+    assert result is not None
+    assert expected_plans in result["context"]
+    assert plugin._load_state("sk:unit-session")["active"] is True
+    assert plugin._load_state("sk:unit-session")["plans_dir"] == expected_plans
+
+
+def test_activation_refuses_symlinked_fallback_plans_dir(
+    plugin, session_env, tmp_path, monkeypatch, symlink_or_skip
+):
+    ro_cwd = tmp_path / "ro-cwd"
+    ro_cwd.mkdir()
+    hermes_home = tmp_path / "hermes-home"
+    hermes_home.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    symlink_or_skip(hermes_home / "plans", outside, target_is_directory=True)
+    session_env["TERMINAL_CWD"] = str(ro_cwd)
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+    real_makedirs = os.makedirs
+    ro_prefix = os.path.realpath(str(ro_cwd))
+
+    def fail_ro_cwd(path, exist_ok=False):
+        if str(path).startswith(ro_prefix):
+            raise OSError(30, "Read-only file system", str(path))
+        return real_makedirs(path, exist_ok=exist_ok)
+
+    monkeypatch.setattr(os, "makedirs", fail_ro_cwd)
+
+    response = plugin.command("on")
+    assert "refused" in response.lower()
+    assert "symlink" in response.lower()
+    assert "Plan mode: off" in plugin.command("status")
+
+
+def test_activation_refusal_surfaces_remedy_and_logs_on_hook_when_both_unwritable(
+    plugin, session_env, tmp_path, monkeypatch, caplog
+):
+    ro_cwd = tmp_path / "ro-cwd"
+    ro_cwd.mkdir()
+    ro_home = tmp_path / "ro-home"
+    ro_home.mkdir()
+    session_env["TERMINAL_CWD"] = str(ro_cwd)
+    monkeypatch.setenv("HERMES_HOME", str(ro_home))
+
+    def fail_all(path, exist_ok=False):
+        raise OSError(30, "Read-only file system", str(path))
+
+    monkeypatch.setattr(os, "makedirs", fail_all)
+
+    response = plugin.command("on")
+    assert response.startswith("Plan mode activation was refused:")
+    assert "HERMES_HOME" in response
+    assert "ro-cwd" in response and "ro-home" in response
+    assert "Plan mode: off" in plugin.command("status")
+
+    with caplog.at_level("WARNING"):
+        hook_result = plugin.pre_llm_call(user_message=_BUILTIN_PROMPT)
+    assert hook_result is None
+    assert "auto-activation from /plan failed" in caplog.text
+
+
 def test_patch_checks_every_target(plugin, session_env, tmp_path):
     session_env["TERMINAL_CWD"] = str(tmp_path)
     plugin.command("on")

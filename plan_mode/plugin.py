@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 import difflib
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -1358,21 +1359,66 @@ class PlanModePlugin:
             raw = os.getcwd()
         return os.path.realpath(raw)
 
-    def _fixed_plans_dir(self) -> str:
-        base = self._session_cwd()
-        hermes_path = os.path.join(base, ".hermes")
-        plan_path = os.path.join(hermes_path, "plans")
-        if os.path.islink(hermes_path) or os.path.islink(plan_path):
+    @staticmethod
+    def _ensure_safe_plans_dir(hermes_path: str) -> str:
+        parent = os.path.dirname(hermes_path)
+        name = os.path.basename(hermes_path)
+        canonical_hermes = os.path.join(os.path.realpath(parent), name)
+        plan_path = os.path.join(canonical_hermes, "plans")
+        if os.path.islink(canonical_hermes) or os.path.islink(plan_path):
             raise ValueError("the .hermes plan path contains a symlink")
         os.makedirs(plan_path, exist_ok=True)
-        expected = os.path.join(os.path.realpath(base), ".hermes", "plans")
+        expected = os.path.join(os.path.realpath(canonical_hermes), "plans")
         if (
-            os.path.islink(hermes_path)
+            os.path.islink(canonical_hermes)
             or os.path.islink(plan_path)
             or os.path.realpath(plan_path) != expected
         ):
             raise ValueError("the .hermes plan path contains a symlink")
         return expected
+
+    def _fallback_hermes_home(self) -> str | None:
+        manager_home = getattr(getattr(self.ctx, "_manager", None), "home_path", None)
+        raw = str(manager_home).strip() if manager_home is not None else ""
+        if not raw:
+            raw = os.environ.get("HERMES_HOME", "").strip()
+        if not raw:
+            home = os.path.expanduser("~")
+            if home and home != "~":
+                raw = os.path.join(home, ".hermes")
+        if not raw:
+            return None
+        return os.path.abspath(os.path.expanduser(raw))
+
+    def _fixed_plans_dir(self) -> str:
+        base = self._session_cwd()
+        primary_hermes = os.path.join(base, ".hermes")
+        try:
+            return self._ensure_safe_plans_dir(primary_hermes)
+        except OSError as primary_exc:
+            fallback_hermes = self._fallback_hermes_home()
+            if not fallback_hermes:
+                raise
+            fallback_canonical = os.path.join(
+                os.path.realpath(os.path.dirname(fallback_hermes)),
+                os.path.basename(fallback_hermes),
+            )
+            if os.path.normpath(fallback_canonical) == os.path.normpath(primary_hermes):
+                raise
+            try:
+                fallback_plans = self._ensure_safe_plans_dir(fallback_hermes)
+            except OSError as fallback_exc:
+                raise OSError(
+                    f"cannot create plans directory under {os.path.join(primary_hermes, 'plans')} "
+                    f"({primary_exc}) or fallback {os.path.join(fallback_hermes, 'plans')} ({fallback_exc})"
+                ) from fallback_exc
+            logging.getLogger(__name__).warning(
+                "Plan mode could not create %s (%s); falling back to %s",
+                os.path.join(primary_hermes, "plans"),
+                primary_exc,
+                fallback_plans,
+            )
+            return fallback_plans
 
     @staticmethod
     def _plan_files(state: dict[str, Any]) -> list[str]:
@@ -1742,7 +1788,7 @@ class PlanModePlugin:
                     where = exc.filename or ".hermes/plans in the folder Hermes was started in"
                     return (
                         f"{not_on}it can't create its folder for plans, {where} ({exc.strerror or type(exc).__name__}). "
-                        "Start Hermes in a folder it can write to (for a background service, set its working directory), "
+                        "Start Hermes in a folder it can write to (or set a writable HERMES_HOME), "
                         "then try again."
                     )
                 self._forget_submission(state, command_storage_key)
