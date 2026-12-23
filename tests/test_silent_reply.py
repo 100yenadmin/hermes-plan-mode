@@ -103,7 +103,7 @@ def test_a_damaged_marker_is_silent_only_when_the_host_says_so(plugin, executing
     with monkeypatch.context() as no_host:
         no_host.setitem(sys.modules, "gateway.response_filters", None)
         assert plugin.transform_llm_output(response_text="[SILENT", platform="telegram") == footed
-    host = _host_filters()  # Hermes 1.0 drops a cut-off marker; 0.x delivers it
+    host = _host_filters()  # newer Hermes, such as 0.23.5, drops a cut-off marker; older ones deliver it
     silent = host.is_autonomous_silence_response("[SILENT")
     assert plugin.transform_llm_output(response_text="[SILENT", platform="telegram") == (None if silent else footed)
 

@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- **Tested on Hermes 1.0.8.** CI now runs the suite on it, and the tests that use moved Hermes internals work on 0.x and
-  1.0.
-- **Two more silence markers.** A reply that is only `[审核]` or `审核`, which Hermes 1.0 keeps silent, gets no plan-mode
-  footer even when plan mode can't ask Hermes.
+- **Tested on Hermes 1.0.8** (#131). CI now runs the suite on it. The tests that use Hermes internals that moved now
+  work on old and new versions.
+- **Two more silence markers** (#131). Newer Hermes keeps a reply that is only `[审核]` or `审核` silent. Such a reply
+  now gets no plan-mode footer even when plan mode can't ask Hermes.
 
 ## 1.8.0 - 2026-12-23
 
