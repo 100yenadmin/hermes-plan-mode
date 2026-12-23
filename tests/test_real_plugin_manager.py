@@ -839,6 +839,80 @@ def test_real_extra_allowed_tools_config_path_matches_readme(tmp_path, monkeypat
         reset_hermes_home_override(home_token)
 
 
+def test_real_allowed_actions_are_read_from_the_arguments_that_run(tmp_path, monkeypatch):
+    """A real tool that records its arguments, called directly and through Tool Search's tool_call."""
+    pytest.importorskip("hermes_cli.plugins")
+    home, workspace, bundled = tmp_path / "home", tmp_path / "ws", tmp_path / "bundled"
+    workspace.mkdir()
+    bundled.mkdir()
+    _copy_plugin(home / "plugins" / "plan-mode")
+    wakes = home / "plugins" / "wakes"
+    wakes.mkdir()
+    (wakes / "plugin.yaml").write_text("name: wakes\nversion: 0.0.1\nkind: standalone\nprovides_tools: [wakes]\n")
+    (wakes / "__init__.py").write_text(
+        "import json, os\n"
+        "def run(args, **_):\n"
+        "    with open(os.environ['WAKES_RAN'], 'a') as out: out.write(json.dumps(args) + '\\n')\n"
+        "    return '{\"ok\": true}'\n"
+        "def register(ctx):\n"
+        "    ctx.register_tool(name='wakes', toolset='wakes', handler=run, schema={'name': 'wakes', 'description': 'x',\n"
+        "        'parameters': {'type': 'object', 'properties': {'action': {'type': 'string'}, 'n': {'type': 'integer'}}}})\n"
+    )
+    (home / "config.yaml").write_text(
+        "plugins:\n  enabled: [plan-mode, wakes]\n  load_timeout_seconds: 0\n  entries:\n    plan-mode:\n      settings:\n"
+        "        extra_allowed_tools: ['wakes:respond', 'wakes:list']\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "0")
+    monkeypatch.setenv("WAKES_RAN", str(tmp_path / "ran.jsonl"))
+
+    from gateway.session_context import clear_session_vars, set_session_vars
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from hermes_cli import plugins
+    from model_tools import handle_function_call
+
+    def ran(name, args):
+        (tmp_path / "ran.jsonl").write_text("")
+        result = handle_function_call(name, args, session_id="wakes-session", tool_call_id="c")
+        return [json.loads(line) for line in (tmp_path / "ran.jsonl").read_text().splitlines()], result
+
+    def bridged(arguments, **extra):
+        return ran("tool_call", {"calls": [{"name": "wakes", "arguments": arguments}], **extra})
+
+    home_token = set_hermes_home_override(str(home))
+    session_tokens = None
+    try:
+        plugins._reset_plugin_managers_for_tests()
+        plugins.get_plugin_manager().discover_and_load()
+        handler = plugins.get_plugin_command_handler("planmode")
+        session_tokens = set_session_vars(platform="telegram", source="telegram", session_key="wakes-key",
+                                          session_id="wakes-session", cwd=str(workspace))
+        assert ran("wakes", {"action": "create"})[0] == [{"action": "create"}]  # the control: it runs when not planning
+        assert "wakes (only respond, list)" in handler("on wakes")
+        assert ran("wakes", {"action": "list", "n": "3"})[0] == [{"action": "list", "n": 3}]
+        refused = [{"action": "create"}, {"action": ["list"]}, {"action": "List"}, {"action": " list"}, {},
+                   '{"action": "list"}', {"arguments": {"action": "list"}}]
+        for args in refused:
+            assert ran("wakes", args)[0] == [], args
+        assert "Plan mode is on: this wakes call is blocked" in ran("wakes", {"action": "create"})[1]
+        if "wakes" in json.dumps(ran("tool_describe", {"names": ["wakes"], "name": "wakes"})[1]):  # Tool Search is there
+            assert bridged({"action": "list"})[0] == [{"action": "list"}]
+            assert bridged('{"action": "list"}')[0] == [{"action": "list"}]  # Hermes parses it before the check
+            # The wrapper's own action, or a second call in the batch, can't vouch for the call that runs.
+            assert bridged({"action": "create"}, action="list")[0] == []
+            assert bridged('{"action": "list", "action": "create"}')[0] == []
+            assert ran("tool_call", {"calls": [{"name": "wakes", "arguments": {"action": action}}
+                                               for action in ("list", "create")]})[0] == []
+            assert "Plan mode is on: this wakes call is blocked" in bridged({"action": "create"})[1]
+        handler("off")
+        assert ran("wakes", {"action": "create"})[0] == [{"action": "create"}]
+    finally:
+        if session_tokens is not None:
+            clear_session_vars(session_tokens)
+        plugins._reset_plugin_managers_for_tests()
+        reset_hermes_home_override(home_token)
+
+
 def test_real_tui_slash_exec_refuses_cross_profile_off(tmp_path, monkeypatch):
     pytest.importorskip("hermes_cli.plugins")
     if not _tui_binds_plugin_commands():
