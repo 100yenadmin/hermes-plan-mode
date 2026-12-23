@@ -68,6 +68,10 @@ jobs:
             ref: v0.23.3
             python: "3.14"
             installer: uv
+          - name: v1.0.8
+            ref: v1.0.8
+            python: "3.14"
+            installer: uv
           - name: main-9ffa7dff23
             ref: 9ffa7dff23726d8daa8b3e167b20a5fabc2e04ef
             python: "3.14"

@@ -3,6 +3,7 @@ import builtins
 import copy
 from datetime import datetime
 import hashlib
+import inspect
 import itertools
 import json
 from pathlib import Path
@@ -322,7 +323,9 @@ def test_real_renderer_cross_check(make_plugin, session_env, monkeypatch, text):
     plugin.command("on renderer")
     path = path_for(plugin)
     args = start_write(plugin, path)
-    snapshot = display.capture_local_edit_snapshot("write_file", args)
+    # Newer Hermes, such as 1.0.2, reads the file only when it gets the turn's task id, which its CLI passes.
+    takes_task = "task_id" in inspect.signature(display.capture_local_edit_snapshot).parameters
+    snapshot = display.capture_local_edit_snapshot("write_file", args, **({"task_id": "default"} if takes_task else {}))
     finish_write(plugin, args, text)
     rows = []
     display.render_edit_diff_with_delta("write_file", json.dumps({"success": True}),

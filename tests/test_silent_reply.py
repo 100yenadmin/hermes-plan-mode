@@ -34,7 +34,7 @@ SILENT = [
 ]
 SPOKEN = [
     "Working", "No reply needed from you: I fixed it.", "Silent retry succeeded.", "The NO_REPLY marker is mid-sentence.",
-    "SILENTLY", "[SILENT", "x" * 70 + " NO_REPLY",
+    "SILENTLY", "x" * 70 + " NO_REPLY",
 ]
 
 
@@ -97,6 +97,18 @@ def test_local_rule_keeps_spoken_replies(reply):
     assert not render.is_silent_reply(reply)
 
 
+@pytest.mark.parametrize("reply", ["[SILENT", "[审核]", "[审核] 方案已保存，请确认"])
+def test_a_reply_only_newer_hosts_keep_silent_is_left_to_the_host(plugin, executing_plan, monkeypatch, reply):
+    # A cut-off marker, and a label that is also an ordinary word ("review"): older Hermes delivers these.
+    progress(plugin)
+    footed = reply + "\n\nPlan progress 1/3 · now: Level 1 build"
+    with monkeypatch.context() as no_host:
+        no_host.setitem(sys.modules, "gateway.response_filters", None)
+        assert plugin.transform_llm_output(response_text=reply, platform="telegram") == footed
+    silent = _host_filters().is_autonomous_silence_response(reply)
+    assert plugin.transform_llm_output(response_text=reply, platform="telegram") == (None if silent else footed)
+
+
 @pytest.mark.parametrize("value", [None, 7, b"[SILENT]"])
 def test_non_text_counts_as_silent(value):
     assert render.is_silent_reply(value)  # never append to something that is not text
@@ -113,7 +125,8 @@ def test_local_markers_cover_the_host():
         pytest.skip("this Hermes has no shared marker set")
     # Every marker the host keeps silent must be known here; older hosts know fewer (no zh forms), which only means
     # a reply such as "静默" loses its footer there, never that a silent turn leaks.
-    assert markers <= render.SILENCE_MARKERS
+    # "审核" is also the ordinary word "review", so it is left to the host; any other new marker needs a decision here.
+    assert markers - render.SILENCE_MARKERS <= {"[审核]", "审核"}
 
 
 @pytest.mark.parametrize("reply", SILENT + SPOKEN)

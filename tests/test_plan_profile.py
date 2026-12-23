@@ -1,4 +1,6 @@
 """Plan-profile plumbing: parsing, unchanged overrides and model-text equivalence."""
+import sys
+
 import pytest
 
 from plan_mode import plugin as pm
@@ -167,13 +169,15 @@ def test_profile_manifest_select_and_validation(tmp_path, monkeypatch):
     assert field["type"] == "enum" and field["choices"] == ["lean", "classic"]
     assert field["label"] == "Plan profile"
     assert field["value"] == field["default"] == pm.PROFILE_DEFAULT == "lean"
-    schema = plugins_settings._manifest_config_schema(root)
+    # One module up to Hermes 0.23.3, a package since: its private helpers live where the fields are defined.
+    fields_module = sys.modules[plugins_settings.plugin_settings_fields.__module__]
+    schema = fields_module._manifest_config_schema(root)
     assert "levers" not in schema
     for value in ("classic", "lean"):
         assert plugins.validate_config_schema("plan-mode", schema, {"plan_profile": value}) == []
     assert plugins.validate_config_schema("plan-mode", schema, {}) == []
     assert plugins.validate_config_schema("plan-mode", schema, {"plan_profile": 42})
-    monkeypatch.setattr(plugins_settings, "save_plugin_setting", lambda *_: None)
+    monkeypatch.setattr(fields_module, "save_plugin_setting", lambda *_: None)
     for value in ("classic", "lean"):
         assert plugins_settings.save_plugin_settings("plan-mode", root, {"plan_profile": value}) == ["plan_profile"]
     with pytest.raises(ValueError, match="declared choices"):

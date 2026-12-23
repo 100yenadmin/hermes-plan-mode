@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Tested on Hermes 1.0.8** (#131). CI now runs the suite on it. The tests that use Hermes internals that moved now
+  work on old and new versions.
+
 ## 1.8.0 - 2026-12-23
 
 - **Allow single actions of a tool while planning** (#126). An `extra_allowed_tools` entry can be `tool:action`, for example
