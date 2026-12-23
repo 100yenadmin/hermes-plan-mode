@@ -409,8 +409,7 @@ def finish_receipt(revision, progress, files, *, details: bool) -> str:
 
 # The host's silence markers (Hermes gateway/response_filters.py LIVE_GATEWAY_SILENT_MARKERS). A reply that is one of
 # these, or that ends with one on its own line, is not delivered; anything appended to it would be.
-SILENCE_MARKERS = frozenset({"[SILENT]", "SILENT", "NO_REPLY", "NO REPLY", "[静默]", "静默", "[沉默]", "沉默",
-                             "[审核]", "审核"})
+SILENCE_MARKERS = frozenset({"[SILENT]", "SILENT", "NO_REPLY", "NO REPLY", "[静默]", "静默", "[沉默]", "沉默"})
 _BRACKETED_SILENCE_MARKERS = tuple(sorted(marker for marker in SILENCE_MARKERS if marker.startswith("[")))
 
 

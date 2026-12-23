@@ -169,7 +169,7 @@ def test_profile_manifest_select_and_validation(tmp_path, monkeypatch):
     assert field["type"] == "enum" and field["choices"] == ["lean", "classic"]
     assert field["label"] == "Plan profile"
     assert field["value"] == field["default"] == pm.PROFILE_DEFAULT == "lean"
-    # One module up to Hermes 0.23.3, a package in 0.23.5: its private helpers live where the fields are defined.
+    # One module up to Hermes 0.23.3, a package since: its private helpers live where the fields are defined.
     fields_module = sys.modules[plugins_settings.plugin_settings_fields.__module__]
     schema = fields_module._manifest_config_schema(root)
     assert "levers" not in schema
