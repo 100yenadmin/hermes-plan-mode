@@ -898,9 +898,10 @@ def test_real_allowed_actions_are_read_from_the_arguments_that_run(tmp_path, mon
         if "wakes" in json.dumps(ran("tool_describe", {"names": ["wakes"], "name": "wakes"})[1]):  # Tool Search is there
             assert bridged({"action": "list"})[0] == [{"action": "list"}]
             assert bridged('{"action": "list"}')[0] == [{"action": "list"}]  # Hermes parses it before the check
-            # The wrapper's own action, or a second call in the batch, can't vouch for the call that runs.
+            # The wrapper's own action can't vouch for the call that runs.
             assert bridged({"action": "create"}, action="list")[0] == []
             assert bridged('{"action": "list", "action": "create"}')[0] == []
+            # Hermes itself refuses a batch of local tools before plan mode sees it, so nothing runs.
             assert ran("tool_call", {"calls": [{"name": "wakes", "arguments": {"action": action}}
                                                for action in ("list", "create")]})[0] == []
             assert "Plan mode is on: this wakes call is blocked" in bridged({"action": "create"})[1]
