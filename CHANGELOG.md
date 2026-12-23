@@ -7,6 +7,11 @@
   when it was not in a visible reply (Telegram, Discord, Slack, Mattermost, WhatsApp, Signal, Teams, BlueBubbles).
   Elsewhere, or when sending fails, the card is held back once per plan revision, the agent is asked to show the plan,
   and the next card says how to read it. An approval you clicked is never refused because of this check.
+- **You are told when plan mode did not switch on** (#122). If `/plan` could not lock the session, for example because
+  Hermes runs in a read-only folder, it went on without the lock and said nothing. Now it stops before the model starts
+  and says "Plan mode is NOT on, because …" with what to do about it. `/planmode on` says the same. Hermes before 0.23
+  can't stop the turn; there the notice follows the reply, except with `footer: off` or a silent reply.
+- **`/plan` with a picture attached locks too.**
 
 ## 1.9.0 - 2026-12-24
 

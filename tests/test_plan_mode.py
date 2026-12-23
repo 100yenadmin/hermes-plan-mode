@@ -269,7 +269,7 @@ def test_on_refuses_bound_profile_when_registration_profile_is_unknown(
 
     response = plugin.command("on")
 
-    assert "refused" in response.lower()
+    assert "Plan mode is NOT on, because " in response
     assert "registration profile" in response.lower()
     assert ctx.state.values == {}
 
@@ -465,7 +465,7 @@ def test_activation_refuses_symlinked_plan_root_component(
 
     response = plugin.command("on")
 
-    assert "refused" in response.lower()
+    assert "Plan mode is NOT on, because " in response
     assert "symlink" in response.lower()
     assert "Plan mode: off" in plugin.command("status")
 
@@ -585,7 +585,7 @@ def test_missing_internal_import_refuses_on_and_hooks_do_not_block(monkeypatch):
     ctx = FakeContext()
     plugin = PlanModePlugin(ctx)
     monkeypatch.setattr(plugin_mod, "_session_reader", lambda: None)
-    assert "unavailable" in plugin.command("on")
+    assert "NOT on, because this Hermes version" in plugin.command("on")
     assert plugin.pre_tool_call("terminal", {}) is None
 
 
@@ -661,7 +661,7 @@ def test_inherited_slash_worker_identity_refuses_activation(
 
     response = plugin.command("on slash worker")
 
-    assert "refused" in response.lower()
+    assert "Plan mode is NOT on, because " in response
     assert "gateway" in response.lower()
 
 
@@ -671,12 +671,12 @@ def test_unbound_server_surface_refuses_activation(session_env, plugin, monkeypa
 
     response = plugin.command("on")
 
-    assert "refused" in response.lower()
+    assert "Plan mode is NOT on, because " in response
     assert "session binding" in response.lower()
 
     status = plugin.command("status")
     assert "Plan mode is unavailable on this surface:" in status
-    assert "activation was refused" not in status.lower()
+    assert "NOT on, because" not in status
 
 
 def test_legacy_messaging_gateway_first_command_refuses_cli_fallback(
@@ -693,7 +693,7 @@ def test_legacy_messaging_gateway_first_command_refuses_cli_fallback(
 
     response = plugin.command("on legacy gateway")
 
-    assert "refused" in response.lower()
+    assert "Plan mode is NOT on, because " in response
     assert "gateway" in response.lower()
 
 
@@ -1573,13 +1573,13 @@ def test_t6_agent_tool_refuses_without_session_identity(
 
     reply = _tool(plugin, action="on")
 
-    assert reply.startswith("Plan mode activation was refused")
+    assert reply.startswith("Plan mode is NOT on, because ")
     assert "session binding" in reply
     assert plugin.ctx.state.values == {}
     assert not (tmp_path / ".hermes").exists()
 
     monkeypatch.setattr(plugin_mod, "_session_reader", lambda: None)
-    assert "unavailable" in _tool(plugin, action="on")
+    assert "NOT on, because" in _tool(plugin, action="on")
     assert plugin.ctx.state.values == {}
 
 
@@ -2023,7 +2023,7 @@ def test_u2_builtin_task_extraction(plugin, session_env, tmp_path, task, expecte
 
 
 @pytest.mark.parametrize("refusal", ["profile", "identity"])
-def test_u2_builtin_refusal_injects_nothing(plugin, session_env, tmp_path, monkeypatch, refusal):
+def test_u2_builtin_refusal_tells_the_user_and_injects_nothing(plugin, session_env, tmp_path, monkeypatch, refusal):
     session_env["TERMINAL_CWD"] = str(tmp_path)
     if refusal == "profile":
         plugin._registration_profile = "profile-a"
@@ -2031,7 +2031,9 @@ def test_u2_builtin_refusal_injects_nothing(plugin, session_env, tmp_path, monke
     else:
         session_env.clear()
         monkeypatch.setattr(plugin_mod, "_session_context_is_engaged", lambda: True)
-    assert plugin.pre_llm_call(user_message=_BUILTIN_PROMPT) is None
+    result = plugin.pre_llm_call(user_message=_BUILTIN_PROMPT)
+    assert set(result) == {"action", "message"} and result["action"] == "block"  # for the user; the model gets nothing
+    assert result["message"].startswith("⚠️ Plan mode is NOT on, because ")
     assert plugin.ctx.state.values == {}
 
 

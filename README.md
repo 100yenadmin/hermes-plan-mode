@@ -754,8 +754,10 @@ Claude Code (Opus 5.5, a different model) is shown for context only:
   while the prompt is still open approves the unchanged submitted revision when it is still the newest tracked file,
   and the prompt's later answer changes nothing. Revised-plan approval requires finishing or dismissing that prompt first.
 - **`/plan` marker.** The plugin detects core's `/plan` prompt in the user's message. A user who types that text only
-  restricts their own session; the model cannot author the user's message. If activation is refused (no session
-  identity, profile mismatch), `/plan` stays prompt-only for that turn. If the hook times out, Hermes continues the
+  restricts their own session; the model cannot author the user's message. If plan mode can't switch on (the folder is
+  read-only, no session identity, profile mismatch), `/plan` stops before the model starts and says "Plan mode is NOT on,
+  because …". Hermes before 0.23 can't stop the turn; there the notice follows the reply, except with `footer: off` or
+  a silent reply. If the hook times out, Hermes continues the
   turn without it, so enforcement may start late (when the delayed call finishes) or not at all for that turn.
 
 ## Known limitations
@@ -854,7 +856,7 @@ Claude Code (Opus 5.5, a different model) is shown for context only:
   answer is dropped while the answer is delivered. No footer, approval pointer, blocked-calls line or finish line is
   added on that turn, even when Hermes delivers the answer; the plan itself still advances and finishes as usual.
 - **Other output transforms.** Hermes runs every plugin's `transform_llm_output` but uses only the first returned
-  text. While the footer or the approval pointer shows, another plugin's transformed reply (for example a redactor's)
+  text. While the footer, the approval pointer or the "NOT on" notice shows, another plugin's transformed reply (for example a redactor's)
   may be discarded; set `plan_mode.footer: off` if you rely on one (this also turns off the pointer).
 - **Telegram, Slack and Discord approval text** is a short summary; the full plan comes from the agent's reply or
   `/planmode show`.

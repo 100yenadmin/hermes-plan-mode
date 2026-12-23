@@ -416,7 +416,7 @@ def test_real_tui_plugin_command_cannot_fail_open_across_turn_binding(tmp_path, 
             response = run_plugin_command(handler, "on regression proof")
 
         if "session" not in params:
-            assert "refused" in response.lower()
+            assert "Plan mode is NOT on, because " in response
             assert "session binding" in response.lower()
         else:
             assert "Plan mode is on" in response
@@ -635,7 +635,7 @@ def test_real_tui_slash_exec_refuses_cross_profile_activation(tmp_path, monkeypa
             assert not _blocks_terminal(plugins, homes[0], "shared-session-key", workspace)
             # The plugin's guard still refuses profile B's session in profile A's instance.
             output = _launch_profile_command(plugins, "on profile B", server._sessions[runtime_id])
-        assert "refused" in output.lower()
+        assert "Plan mode is NOT on, because " in output
         if session_bound:
             # The guard names both profiles (not the "registration profile is unknown" refusal).
             assert "profile 'profile-a'" in output and "profile 'profile-b'" in output
