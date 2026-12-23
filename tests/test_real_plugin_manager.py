@@ -1453,6 +1453,11 @@ def real_clarify_host(real_submit_host, monkeypatch):
     monkeypatch.setattr(host.context, "_get_approval_mode", lambda: "off")
     host.callback(lambda *a, **kw: pytest.fail("automatic submit must not prompt"))
     host.question = json.loads(host.submit())["clarify"]
+    plugin = host.command.__self__
+    path = Path(plugin._load_state("sk:submit-session")["submission"]["path"])
+    host.plugins.invoke_hook("post_api_request",
+                             assistant_message={"content": path.read_text(encoding="utf-8"), "tool_calls": []},
+                             provider="anthropic", session_id="submit-session")
     return host
 
 

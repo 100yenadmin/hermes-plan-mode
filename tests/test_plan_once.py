@@ -451,6 +451,9 @@ def test_once_saved_approval_note_routes(once, session_env, route, plugin_saved)
         expected = f"The user approved plan rev 1 at {path}. Plan mode is off. Implement it now: {plugin._execute_hint()}"
     elif route == "clarify":
         clarify = json.loads(plugin.tool({"action": "submit"}))["clarify"]
+        if not plugin_saved:
+            plugin.ctx.hooks["post_api_request"](
+                assistant_message={"content": TEXT, "tool_calls": []}, provider="anthropic", session_id="s")
         args = {"questions": [clarify]}
         assert plugin.pre_tool_call("clarify", args, tool_call_id="clarify") is None
         payload = json.dumps({"question": clarify["question"], "user_response": clarify["choices"][0]})

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Approval waits for the plan to be shown** (#124). After `plan_mode(action="submit")`, the first approval `clarify`
+  (card or prompt) of each plan revision is blocked when the plan file's own text has not appeared complete in a
+  visible assistant reply of the same activation (a recent reply shown before `submit` counts too). The
+  next attempt is allowed, so a plan printed with small differences does not get stuck; `shown_in_full` (the local
+  classic CLI inline display) counts as shown, and the existing stale-digest check still refuses a changed or missing
+  plan.
+
 ## 1.9.0 - 2026-12-24
 
 - **LCM's memory look-ups work while planning** (#128). `lcm_recall`, `lcm_grep`, `lcm_describe` and `lcm_expand` are
