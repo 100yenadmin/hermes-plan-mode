@@ -5,7 +5,7 @@ import pytest
 
 from plan_mode import plugin as pm
 from test_levers import IDS, make_plugin
-from test_plan_mode import plan_profile, plugin, session_env
+from test_plan_mode import _submit_result, plan_profile, plugin, session_env, submitted_plan
 
 ONLY = ["wakes:respond", "wakes:list"]
 
@@ -84,6 +84,16 @@ def test_another_tool_name_is_refused(planning, tool):
     assert blocked(planning(ONLY)(tool, {"action": "list"}))
 
 
+def test_each_tool_keeps_its_own_actions(planning):
+    check = planning(["wakes:respond", "notes:list"])
+    assert check("wakes", {"action": "respond"}) is None and check("notes", {"action": "list"}) is None
+    assert blocked(check("wakes", {"action": "list"})) and blocked(check("notes", {"action": "respond"}))
+
+
+def test_a_star_is_no_wildcard(planning):
+    assert blocked(planning(["wakes:*"])("wakes", {"action": "create"}))
+
+
 def test_a_plain_entry_still_allows_the_whole_tool(planning, plugin):
     check = planning([" wakes ", "wakes:list", "other"])
     for args in ({"action": "create"}, {"action": "list"}, {}, None):
@@ -120,6 +130,20 @@ def test_a_helper_is_held_to_the_same_actions(planning, monkeypatch):
     monkeypatch.setattr(pm, "_delegated_child", lambda: True)
     assert check("wakes", {"action": "list"}) is None
     assert blocked(check("wakes", {"action": "create"}))
+
+
+def test_a_waiting_and_a_rejected_plan_keep_the_limit(plugin, submitted_plan):
+    plugin.ctx.settings["extra_allowed_tools"] = ONLY
+    told = "Exception: this configuration allows wakes (only respond, list)."
+    assert told in plugin.pre_llm_call(session_id="s1")["context"]
+    plugin.pre_tool_call("plan_mode", {"action": "submit"}, session_id="s1", tool_call_id="submit-1")
+    _submit_result(plugin)
+    assert plugin._load_state("sk:unit-session")["submission"]["status"] == "awaiting"
+    assert plugin.pre_tool_call("wakes", {"action": "respond"}) is None
+    assert blocked(plugin.pre_tool_call("wakes", {"action": "create"}))
+    plugin.command("reject add a rollback")
+    assert plugin._load_state("sk:unit-session")["submission"]["status"] == "rejected"
+    assert told in plugin.pre_llm_call(session_id="s1")["context"]
 
 
 def test_leaving_plan_mode_ends_the_limit(planning, plugin):

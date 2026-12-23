@@ -521,10 +521,11 @@ plugins:
     allowed ones. A plain `pulse` allows the whole tool, also next to `pulse:list`. Quote the entries: YAML reads
     `pulse: list` as something else.
   - An entry with a colon that is not exactly `tool:action` allows nothing, so a tool whose own name has a colon can't be
-    allowed. Entries for `terminal`, `execute_code`, `delegate_task` and the tools plan mode checks itself (such as
-    `write_file`) have no effect.
+    allowed. A `tool:action` entry has no effect for `terminal`, `execute_code`, `delegate_task` and the tools plan mode
+    checks itself (such as `write_file`). A plain entry does: `terminal` lets every command run while planning.
   - Use it only for a tool that picks what it does by its own `action` argument. Plan mode does not check that: a tool
     that ignores `action` would run whatever the rest of the call says.
+  - If you change this setting while planning, turn plan mode off and on once, so the agent is told what is allowed now.
 - `allow_gateway_injection` is a core Hermes setting, outside `settings`, so it is not in the form. It lets this
   plugin queue a message into a gateway or TUI/Desktop session; the plugin uses it only to start implementation
   after a typed `/planmode approve`.
@@ -895,8 +896,11 @@ Checked on Hermes 0.23.3 (classic CLI) with plan-mode 1.6.0, Promise Keeper 0.1.
 
 - **HeartBeat** (checked on Hermes 1.0.8 with HeartBeat 0.6.8) wakes the agent for reminders through its `pulse` tool.
   While planning that tool is blocked, so a reminder that comes due runs without a message to you and counts as done.
-  `extra_allowed_tools: ["pulse:respond", "pulse:list"]` lets a due reminder answer; setting, changing and cancelling
-  wakes stay blocked until you approve.
+  `extra_allowed_tools: ["pulse:respond", "pulse:list"]` lets a due reminder answer. The agent's own calls to set, change or
+  cancel wakes stay blocked until you approve. `respond` still acts on the wake it answers, only in that wake's own turn:
+  it can end the wake for good (also a repeating one), move a repeating wake's next time and replace the wake's notes.
+  HeartBeat may then act by itself: start a linked role's turn early, or set a one-time "Report back" wake when it is
+  holding the chat's messages.
 
 ## How to test
 

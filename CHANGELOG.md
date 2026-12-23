@@ -3,8 +3,8 @@
 ## Unreleased
 
 - **Allow single actions of a tool while planning.** An `extra_allowed_tools` entry can be `tool:action`, for example
-  `["pulse:respond", "pulse:list"]`: a call runs only when its `action` argument is exactly that string, and everything
-  else about the tool stays blocked. The text shown when plan mode starts and the agent's planning note name the allowed
+  `["pulse:respond", "pulse:list"]`: a call runs only when its `action` argument is exactly that string, and the
+  tool's other actions stay blocked. The text shown when plan mode starts and the agent's planning note name the allowed
   actions, and so does the refusal. A plain entry still allows the whole tool. An entry with a colon is now always read
   as `tool:action`; anything malformed allows nothing.
 
