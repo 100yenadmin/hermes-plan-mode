@@ -1,12 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.8.0 - 2026-12-23
 
-- **Allow single actions of a tool while planning.** An `extra_allowed_tools` entry can be `tool:action`, for example
+- **Allow single actions of a tool while planning** (#126). An `extra_allowed_tools` entry can be `tool:action`, for example
   `["pulse:respond", "pulse:list"]`: a call runs only when its `action` argument is exactly that string, and the
   tool's other actions stay blocked. The text shown when plan mode starts and the agent's planning note name the allowed
   actions, and so does the refusal. A plain entry still allows the whole tool. An entry with a colon is now always read
   as `tool:action`; anything malformed allows nothing.
+  - The default is unchanged: nothing extra is allowed.
+  - With HeartBeat, `["pulse:respond", "pulse:list"]` lets a reminder that comes due while you are planning reach you.
+    Answering it with "done" ends a repeating reminder for good, as it does outside planning; the README lists what
+    else `respond` can do.
 
 ## 1.7.0 - 2026-11-28
 
