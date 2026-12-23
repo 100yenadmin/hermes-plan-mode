@@ -903,12 +903,13 @@ Checked on Hermes 0.23.3 (classic CLI) with plan-mode 1.6.0, Promise Keeper 0.1.
   - **What LCM stores:** before a look-up, LCM normally saves the chat's new messages, as it does with most of its tools.
     They go into its own database; large tool outputs and embedded media can go into its own separate files.
   - **What can leave your machine:** if you use a cloud embedding provider in LCM, `lcm_recall` and `lcm_grep` can send it
-    the search text. With LCM's Voyage reranking on (off by default), `lcm_recall` also sends excerpts of the old messages
-    it found.
+    the search text. With LCM's Voyage reranking on (off by default), `lcm_recall` can also send excerpts of the old
+    messages and summaries it found.
   - **What can be downloaded:** in LCM-X, `lcm_recall` and `lcm_grep` can start a background download of its local embedding
     model (local embeddings are on by default there). Both plugins can fetch their tokenizer data on first use.
 
-  Plan mode has no setting to block these four; control the sending and downloads in LCM's own settings.
+  Plan mode has no setting to block these four. LCM's own settings control the sending and the embedding model download,
+  but not the tokenizer download.
 - **HeartBeat** (checked on Hermes 1.0.8 with HeartBeat 0.6.8) wakes the agent for reminders through its `pulse` tool.
   While planning that tool is blocked, so a reminder that comes due runs without a message to you and counts as done.
   `extra_allowed_tools: ["pulse:respond", "pulse:list"]` lets a due reminder answer. The agent's own calls to set, change or
