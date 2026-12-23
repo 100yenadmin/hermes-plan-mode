@@ -305,6 +305,25 @@ def _line_runs_git_commit(line: str, depth: int) -> bool:
     return False
 
 
+_NOT_ON = "Plan mode is NOT on, because "
+_NOT_ON_STOPPED = "I stopped here: nothing was planned or changed. To get a plan without the lock, ask for one without /plan."
+_NOT_ON_IGNORED = "Nothing was locked while I wrote this reply."
+
+
+@dataclass(frozen=True)
+class _PlanNotOn:
+    """The user sent ``/plan`` and plan mode could not switch on."""
+
+    reason: str
+
+
+def _not_on_text(refusal: str) -> str:
+    """One activation refusal in plain words, for the user."""
+    for prefix in (_NOT_ON, "Plan mode is unavailable: ", "Plan mode command was refused: "):
+        refusal = refusal.removeprefix(prefix)
+    return _NOT_ON + refusal
+
+
 def _user_message_text(message: Any) -> str | None:
     """The text of a turn's user message (multimodal parts joined), or None."""
     if isinstance(message, list):
@@ -860,6 +879,7 @@ class PlanModePlugin:
         self._turn_finishes: dict[str, dict[str, Any]] = {}  # session key -> a plan that ended mid-turn (classic)
         self._turn_origins: OrderedDict[str, _TurnOrigin] = OrderedDict()
         self._child_todo_states: OrderedDict[str, None] = OrderedDict()  # last todo write came from a delegate/subagent
+        self._not_on_notices: dict[str, str] = {}  # turn id -> why /plan could not switch plan mode on
         self._open_asks: set[tuple[str, str]] = set()
         self._sending_plans: set[Any] = set()  # rule keys of plans on their way to the chat
         self._card_baselines: OrderedDict[str, dict] = OrderedDict()
@@ -1274,7 +1294,7 @@ class PlanModePlugin:
             if _kanban_worker(identity):
                 return identity, _KANBAN_REFUSAL
             return identity, (
-                "Plan mode activation was refused: this server surface lacks the required "
+                "Plan mode is unavailable: this server surface lacks the required "
                 "session binding. Upgrade Hermes to a version containing the TUI/gateway "
                 "plugin-command session-binding fix."
             )
@@ -1633,18 +1653,17 @@ class PlanModePlugin:
         """Resolve identity like the slash command, then apply one plan-mode action."""
         identity, error = self._identity_or_reply()
         if error:
+            unavailable = "Plan mode is unavailable: "
             if action == "status":
-                reason = error.removeprefix("Plan mode activation was refused: ")
-                reason = reason.removeprefix("Plan mode is unavailable: ")
-                return f"Plan mode is unavailable on this surface: {reason}"
-            return error
+                return f"Plan mode is unavailable on this surface: {error.removeprefix(unavailable)}"
+            return _not_on_text(error) if action == "on" and error != _KANBAN_REFUSAL else error
         assert identity.key is not None
 
         if action == "resume" and self._resume_unbindable(identity):
             return _RESUME_UI_REFUSAL  # before any state is read or written
         if action == "on" and identity.inherited_env and _gateway_process_is_admitted():
             return (
-                "Plan mode activation was refused: this gateway/slash-worker process "
+                f"{_NOT_ON}this gateway/slash-worker process "
                 "only exposed inherited session identity, so activation cannot be "
                 "bound safely to one session."
             )
@@ -1652,9 +1671,9 @@ class PlanModePlugin:
             # Every state-mutating command, and show and list (they print plan contents or names), must run in the plugin
             # instance of the session's own profile; status stays read-only and is not gated.
             refused = (
-                "Plan mode activation was refused"
+                _NOT_ON
                 if action == "on"
-                else f"Plan mode command '{action}' was refused"
+                else f"Plan mode command '{action}' was refused: "
             )
             reader = _session_reader()
             session_profile = str(
@@ -1662,7 +1681,7 @@ class PlanModePlugin:
             ).strip()
             if session_profile and self._registration_profile is None:
                 return (
-                    f"{refused}: the plugin registration profile "
+                    f"{refused}the plugin registration profile "
                     "is unknown, so it cannot be matched safely to the bound session "
                     f"profile '{session_profile}'."
                 )
@@ -1672,7 +1691,7 @@ class PlanModePlugin:
                 and session_profile != self._registration_profile
             ):
                 return (
-                    f"{refused}: this plugin instance is registered "
+                    f"{refused}this plugin instance is registered "
                     f"for profile '{self._registration_profile}', but the session belongs "
                     f"to profile '{session_profile}'."
                 )
@@ -1712,10 +1731,19 @@ class PlanModePlugin:
             if action == "on":
                 if entered_by == "agent" and state.get("active"):
                     return self._status_text(state, self._plan_files(state))
+                still_on = "Plan mode stays on for the plan you already started. A new one can't start, because "
+                not_on = still_on if state.get("active") else _NOT_ON
                 try:
                     plans_dir = self._fixed_plans_dir()
-                except (OSError, ValueError) as exc:
-                    return f"Plan mode activation was refused: {exc}."
+                except ValueError as exc:
+                    return f"{not_on}{exc}. Use a folder without that link, then try again."
+                except OSError as exc:
+                    where = exc.filename or os.path.join(self._session_cwd(), ".hermes", "plans")
+                    return (
+                        f"{not_on}it can't create its folder for plans, {where} ({exc.strerror or type(exc).__name__}). "
+                        "Start Hermes in a folder it can write to (for a background service, set its working directory), "
+                        "then try again."
+                    )
                 self._forget_submission(state, command_storage_key)
                 preserved = {
                     key: state[key]
@@ -3338,17 +3366,51 @@ class PlanModePlugin:
             pass  # Display-only: a host capability or setting failure cannot affect the hook.
 
     def pre_llm_call(self, **kwargs: Any) -> dict[str, str] | None:
+        """Add the turn's note. A ``/plan`` that can't switch plan mode on ends here and tells the user why."""
+        result = self._pre_llm_call(**kwargs)
+        turn = str(kwargs.get("turn_id") or kwargs.get("session_id") or "")
+        if not isinstance(result, _PlanNotOn):
+            self._not_on_notices.pop(turn, None)
+            return result
+        reason = _not_on_text(result.reason)
+        # Hermes before 0.23 ignores the block below; transform_llm_output then adds the notice to the reply.
+        if turn:
+            self._not_on_notices[turn] = reason
+        while len(self._not_on_notices) > 256:
+            self._not_on_notices.pop(next(iter(self._not_on_notices)))
+        return {"action": "block", "message": f"⚠️ {reason} {_NOT_ON_STOPPED}"}
+
+    def _surely_on(self, identity: SessionIdentity | None) -> bool:
+        try:
+            return identity is not None and bool(self._state_for_hook(identity)[1].get("active"))
+        except Exception:
+            return False
+
+    def _is_builtin_plan(self, kwargs: dict[str, Any]) -> bool:
+        """A turn made by Hermes' own ``/plan``, with a user who reads the reply."""
+        text = _user_message_text(kwargs.get("user_message")) or ""
+        return bool(self._config("enforce_builtin_plan", True) is not False
+                    and "[/plan — plan mode]" in text
+                    and "For this turn, you are in PLAN MODE — planning only." in text)
+
+    def _pre_llm_call(self, **kwargs: Any) -> dict[str, str] | _PlanNotOn | None:
+        identity = None
         try:
             with self._lock:
                 self._prune_dead_cli_states()
             identity = derive_session_identity(str(kwargs.get("platform") or ""))
-            if identity.unsupported:
-                return None
             if str(kwargs.get("platform") or "").strip().lower() in _NO_TURN_NOTE_PLATFORMS:
                 return None  # Delegate children share the parent's identity; the parent's turn owns notes.
+            unattended = _cron_session_is_active() or _kanban_worker(identity)
+            if identity.unsupported:
+                if self._is_builtin_plan(kwargs) and not unattended:
+                    return _PlanNotOn(self._identity_or_reply()[1] or "this Hermes version does not support it.")
+                return None
             if identity.non_cli_without_key or not identity.key:
                 if _cron_session_is_active():
                     return None
+                if self._is_builtin_plan(kwargs) and not unattended:  # a lock in this process belongs to another session
+                    return _PlanNotOn(self._identity_or_reply()[1] or "this chat has no session to lock.")
                 with self._lock:
                     cli_active = self._load_state(f"cli:{os.getpid()}").get(
                         "active"
@@ -3395,18 +3457,17 @@ class PlanModePlugin:
                     while len(self._hook_platforms) > 1024:
                         self._hook_platforms.popitem(last=False)
                 message = kwargs.get("user_message")
-                builtin = (self._config("enforce_builtin_plan", True) is not False
-                           and isinstance(message, str) and "[/plan — plan mode]" in message
-                           and "For this turn, you are in PLAN MODE — planning only." in message)
+                builtin = self._is_builtin_plan(kwargs)
                 # The marker can only restrict this session, never relax it. Delegate goals (model-authored)
                 # are excluded above by platform.
                 if builtin and not state.get("active"):
-                    task = message.partition("Task to plan:")[2]
+                    task = (_user_message_text(message) or "").partition("Task to plan:")[2]
                     task = re.split(r"\n\s*\n", task.lstrip("\r\n"), maxsplit=1)[0].strip()[:500]
-                    self._run_command("on", task, entered_by="user")
+                    refusal = self._run_command("on", task, entered_by="user")
                     state_key, state = self._state_for_hook(identity)
                     if not state.get("active"):
-                        return None  # Refusal text is never injected into a turn.
+                        # For the user only: refusal text is never injected into the model's turn.
+                        return None if unattended else _PlanNotOn(str(refusal))
                 # Record user requests for process skills or commits; ignore failures without changing this hook's result.
                 try:
                     if state_key is not None and (state.get("active") or state.get("phase") == "executing"):
@@ -3500,6 +3561,13 @@ class PlanModePlugin:
                         self._sync_execution_family(_state_storage_key(state_key), state)
                 return {"context": "\n\n".join(parts)} if parts else None
         except Exception as exc:
+            if identity is None:  # the failure came first: the lock may still be on
+                with suppress(Exception):
+                    identity = derive_session_identity(str(kwargs.get("platform") or ""))
+            if (self._is_builtin_plan(kwargs) and not self._surely_on(identity) and not _cron_session_is_active()
+                    and not (identity is not None and _kanban_worker(identity))
+                    and str(kwargs.get("platform") or "").strip().lower() not in _NO_TURN_NOTE_PLATFORMS):
+                return _PlanNotOn(f"its state could not be read or saved ({type(exc).__name__}).")
             return {
                 "context": (
                     "Plan-mode state could not be read safely "
@@ -3836,6 +3904,11 @@ class PlanModePlugin:
             return None  # An advisory finish hold must not stop the turn from ending on error.
 
     def transform_llm_output(self, response_text: str = "", **kwargs: Any) -> str | None:
+        reason = self._not_on_notices.pop(str(kwargs.get("turn_id") or kwargs.get("session_id") or ""), "")
+        if reason:
+            if reason in response_text:
+                return None  # Hermes ended the turn with the notice
+            return f"{response_text.rstrip()}\n\n⚠️ {reason} {_NOT_ON_IGNORED}".lstrip()
         try:
             platform = str(kwargs.get("platform") or "").strip().lower()
             if platform in _NO_TURN_NOTE_PLATFORMS:

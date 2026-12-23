@@ -754,8 +754,9 @@ Claude Code (Opus 5.5, a different model) is shown for context only:
   while the prompt is still open approves the unchanged submitted revision when it is still the newest tracked file,
   and the prompt's later answer changes nothing. Revised-plan approval requires finishing or dismissing that prompt first.
 - **`/plan` marker.** The plugin detects core's `/plan` prompt in the user's message. A user who types that text only
-  restricts their own session; the model cannot author the user's message. If activation is refused (no session
-  identity, profile mismatch), `/plan` stays prompt-only for that turn. If the hook times out, Hermes continues the
+  restricts their own session; the model cannot author the user's message. If plan mode can't switch on (the folder is
+  read-only, no session identity, profile mismatch), `/plan` stops before the model starts and says "Plan mode is NOT on,
+  because …". Hermes before 0.23 can't stop the turn; there the notice follows the reply. If the hook times out, Hermes continues the
   turn without it, so enforcement may start late (when the delayed call finishes) or not at all for that turn.
 
 ## Known limitations
