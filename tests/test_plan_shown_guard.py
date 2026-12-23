@@ -51,6 +51,13 @@ def clarify(plugin, card, call_id="ask"):
     return plugin.pre_tool_call("clarify", ask_args(card), tool_call_id=call_id)
 
 
+def reask(plugin, blocked, call_id="ask"):
+    """Follow the block message: ask again with exactly the args it names. Returns the card and the hook's verdict."""
+    args = json.loads(blocked["message"].split("exactly these args: ")[1])
+    card = {"clarify": {key: args["questions"][0][key] for key in ("question", "choices")}}
+    return card, clarify(plugin, card, call_id)
+
+
 def approve(plugin, card, call_id="ask"):
     args = ask_args(card)
     result = json.dumps({"responses": [{"question": card["clarify"]["question"],
@@ -171,8 +178,10 @@ def test_unshown_changed_plan_is_blocked_once_then_stale(submitted, change):
         path.write_bytes(PLAN.replace("pytest", "pytest -x").encode("utf-8"))
     else:
         path.unlink()
-    assert "not been shown" in clarify(plugin, card)["message"]
-    assert clarify(plugin, card) is None
+    blocked = clarify(plugin, card)
+    assert "not been shown" in blocked["message"]
+    card, verdict = reask(plugin, blocked)
+    assert verdict is None
     approve(plugin, card)
     assert submission_state(plugin).get("status") == "stale"
 
@@ -310,7 +319,21 @@ def test_second_clarify_after_block_passes(submitted):
     assert blocked
     assert blocked["action"] == "block"
     assert submission_state(plugin).get("shown_guard_blocked") == submission_state(plugin).get("revision")
-    assert clarify(plugin, card, call_id="ask-2") is None
+    card, verdict = reask(plugin, blocked, call_id="ask-2")
+    assert verdict is None
+    assert "Not seen this plan yet? Stop this turn" in card["clarify"]["question"]
+    approve(plugin, card, call_id="ask-2")
+    assert plugin._load_state("sk:unit-session").get("phase") == "executing"
+
+
+def test_card_without_the_notice_opens_only_after_the_plan_was_shown(submitted):
+    plugin, _, card = submitted
+    assert clarify(plugin, card)["action"] == "block"
+    assert "Use exactly these clarify args" in clarify(plugin, card)["message"]
+    visible(plugin, PLAN)
+    assert clarify(plugin, card) is None
+    approve(plugin, card)
+    assert plugin._load_state("sk:unit-session").get("phase") == "executing"
 
 
 def test_new_revision_is_checked_again(submitted):
@@ -324,7 +347,7 @@ def test_new_revision_is_checked_again(submitted):
     blocked = clarify(plugin, second, call_id="ask-2")
     assert blocked
     assert blocked["action"] == "block"
-    assert clarify(plugin, second, call_id="ask-3") is None
+    assert reask(plugin, blocked, call_id="ask-3")[1] is None
 
 
 def test_codex_commentary_reply_with_plan_allows_approval(submitted, commentary_config):
@@ -360,17 +383,29 @@ def test_split_commentary_messages_do_not_count(submitted, commentary_config):
     assert "not been shown" in blocked["message"]
 
 
+def test_a_hidden_think_block_after_commentary_does_not_count(submitted, commentary_config):
+    pytest.importorskip("agent.agent_runtime_helpers", reason="needs the host's think-block stripper")
+    plugin, _, card = submitted
+    items = [{"type": "message", "role": "assistant", "phase": "commentary",
+              "content": [{"type": "output_text", "text": "Here it comes."}]}]
+    plugin.post_api_request(
+        assistant_message=SimpleNamespace(content="<think>\n" + PLAN, codex_message_items=items, tool_calls=[]),
+        platform="telegram", provider="openai-codex", session_id="s")
+    assert clarify(plugin, card)["action"] == "block"
+
+
 def test_commentary_enabled_mid_session_stays_hidden(submitted, commentary_config):
     plugin, _, card = submitted
     commentary_config["display"]["show_commentary"] = False
     post_codex_commentary(plugin, PLAN)
-    assert clarify(plugin, card)["action"] == "block"  # the session snapshot records the flag off
+    blocked = clarify(plugin, card)
+    assert blocked["action"] == "block"  # the session snapshot records the flag off
     commentary_config["display"]["show_commentary"] = True
     post_codex_commentary(plugin, PLAN)
     assert submission_state(plugin).get("shown_in_reply") is None
     assert not any(" ".join(PLAN.split()) in text
                    for _, text in plugin._visible_replies.get("sk:unit-session", []))
-    assert clarify(plugin, card) is None  # the second attempt is allowed, but the commentary still does not count
+    assert reask(plugin, blocked)[1] is None  # the second attempt is allowed, but the commentary still does not count
 
 
 READ_CALL = [{"id": "call-1", "function": {"name": "read_file"}}]

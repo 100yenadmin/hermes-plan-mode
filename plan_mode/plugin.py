@@ -26,7 +26,7 @@ import threading
 from typing import Any, Callable
 import uuid
 
-from . import resume
+from . import deliver, resume
 from .approval import (
     DecisionLedger, approval_text, clarify_answer, edit_review_text, gate_bypassed,
     is_human_approval, make_rule_key, plan_digest, _title, _unfenced,
@@ -143,6 +143,10 @@ _PROGRESS_CARD_SURFACES = frozenset({
     "tui", "desktop", "telegram", "discord", "slack", "matrix", "mattermost", "whatsapp", "feishu", "dingtalk",
     "google_chat",
 })
+# In chats Hermes runs no plugin command while the turn is running, also not after "Keep planning".
+_PLAN_MOVED_ON = ("Don't open this approval card: the user acted on the plan meanwhile. Check "
+                  "plan_mode(action=\"inspect\") and go on from there.")
+_UNSEEN_NOTICE = "Not seen this plan yet? Stop this turn (/stop in chats), then send /planmode show."
 _FOOTER_ALLOWANCE = 80  # room left for a footer or pointer after the receipt on chat platforms
 _RECEIPT_CALLS = 3
 _RECEIPT_TURNS = 8  # per session: delegated children share their parent's key but run their own turns
@@ -812,6 +816,17 @@ def _steer_marks(history: Any) -> set[str]:
 
 
 @dataclass
+class _UnseenPlan:
+    """The approval card is about to open, but the plan never reached the user."""
+
+    state_key: str
+    rule_key: Any
+    title: str
+    text: str  # exactly the file content whose digest the approval checks; "" when the file changed or is gone
+    message: str  # for the model, when the plan can't be sent
+
+
+@dataclass
 class _TurnOrigin:
     turn_id: str | None
     machinery: bool
@@ -846,6 +861,7 @@ class PlanModePlugin:
         self._turn_origins: OrderedDict[str, _TurnOrigin] = OrderedDict()
         self._child_todo_states: OrderedDict[str, None] = OrderedDict()  # last todo write came from a delegate/subagent
         self._open_asks: set[tuple[str, str]] = set()
+        self._sending_plans: set[Any] = set()  # rule keys of plans on their way to the chat
         self._card_baselines: OrderedDict[str, dict] = OrderedDict()
         self._hook_platforms: OrderedDict[str, str] = OrderedDict()
         self._reply_captures: dict[tuple[str, str], tuple[Any, str, bool, str, str]] = {}
@@ -2798,6 +2814,70 @@ class PlanModePlugin:
     def pre_tool_call(
         self, tool_name: str = "", args: Any = None, **kwargs: Any
     ) -> dict[str, str] | None:
+        """Enforce the plan-mode allowlist. A plan the user has not seen is sent before its approval card opens."""
+        verdict = self._pre_tool_call(tool_name, args, **kwargs)
+        if not isinstance(verdict, _UnseenPlan):
+            return verdict
+        blocked, blocked_key, blocked_state = {"action": "block", "message": verdict.message}, verdict.rule_key, verdict.state_key
+        try:
+            sent = self._send_unseen_plan(verdict)  # network IO, so never under the state lock
+            with self._lock:
+                self._sending_plans.discard(verdict.rule_key)
+                state = self._load_state(verdict.state_key)
+                submission = state.get("submission") or {}
+                if not state.get("active") or submission.get("rule_key") != verdict.rule_key or submission.get("status") != "awaiting":
+                    # The user acted while the plan was on its way, so this card no longer approves anything.
+                    return {"action": "block", "message": _PLAN_MOVED_ON}
+                if sent:
+                    submission["shown_in_reply"] = state.get("activation_id")
+                    self._save_state(verdict.state_key, state)
+            if not sent:
+                return blocked
+            verdict = self._pre_tool_call(tool_name, args, **kwargs)  # decide again on the current state
+            if verdict is None:
+                with self._lock:
+                    clarify = (self._load_state(blocked_state).get("submission") or {}).get("clarify") or {}
+                if clarify.get("tool_call_id") != str(kwargs.get("tool_call_id") or ""):
+                    return {"action": "block", "message": _PLAN_MOVED_ON}  # plan mode ended in between
+        except Exception:
+            return blocked
+        finally:
+            self._sending_plans.discard(blocked_key)
+        return blocked if isinstance(verdict, _UnseenPlan) else verdict
+
+    @staticmethod
+    def _require_unseen_notice(submission: dict) -> str:
+        """Until the plan is shown, only a card that tells the user where to read it may open. Returns the model's note."""
+        clarify = submission["clarify"]
+        tag = f"[plan-mode {clarify['nonce']}]"
+        clarify["plain_question"] = clarify["question"]
+        clarify["question"] = clarify["notice_question"] = clarify["question"].replace(tag, f"{_UNSEEN_NOTICE} {tag}")
+        required = {"questions": [{"question": clarify["question"], "choices": clarify["choices"], "multi_select": False}]}
+        return (f"The approval card for plan rev {submission.get('revision')} was blocked: the plan text has not been shown "
+                "in a visible chat message. Send ONE assistant message containing the complete plan file verbatim (no "
+                "summary, no truncation), then call clarify again with exactly these args: " + json.dumps(required))
+
+    def _send_unseen_plan(self, unseen: _UnseenPlan) -> bool:
+        try:
+            post = getattr(self.ctx, "post_message", None)
+            surface = getattr(self.ctx, "session_surface", None)
+            if not callable(post) or not callable(surface) or _delegated_child():
+                return False
+            if str(surface() or "").strip().lower() not in deliver.SURFACES:
+                return False
+            # Hermes posts to the thread the session was stored with, the card goes to this turn's thread. A thread that is not
+            # part of the session key can differ. Other differences are not visible from here (README, Known limitations).
+            reader = _session_reader()
+            thread = str(reader("HERMES_SESSION_THREAD_ID", "") or "") if reader else ""
+            if thread and thread not in str(reader("HERMES_SESSION_KEY", "") or "").split(":"):
+                return False
+            return bool(unseen.text) and deliver.send_plan(post, unseen.title, unseen.text)
+        except Exception:
+            return False
+
+    def _pre_tool_call(
+        self, tool_name: str = "", args: Any = None, **kwargs: Any
+    ) -> dict[str, str] | _UnseenPlan | None:
         """Enforce the plan-mode allowlist, failing closed on internal errors."""
         try:
             call_args = args if isinstance(args, dict) else {}
@@ -2922,28 +3002,40 @@ class PlanModePlugin:
                         return blocked
                     question = questions[0]
                     choices = question.get("choices")
-                    if (question.get("question") != clarify["question"] or question.get("multi_select")
+                    if submission.get("rule_key") in self._sending_plans:
+                        return {"action": "block", "message": "The plan is being sent to the chat. Call clarify once, after this."}
+                    asked = question.get("question")
+                    accepted = {clarify["question"]}
+                    if self._plan_shown_in_reply(state, submission):  # with or without the notice, once it was shown
+                        accepted |= {clarify.get("plain_question"), clarify.get("notice_question")} - {None}
+                    if (not isinstance(asked, str) or asked not in accepted or question.get("multi_select")
                             or not isinstance(choices, list) or not all(isinstance(item, str) for item in choices)
                             or [item.strip() for item in choices] != clarify["choices"]):
                         return blocked
-                    if (not submission.get("shown_in_full")
-                            and not self._plan_shown_in_reply(state, submission)
-                            and not submission.get("shown_guard_blocked")):
-                        # Block the first approval attempt of this plan revision; the next one goes through,
-                        # so an exact-match miss costs one repeated plan instead of a stuck approval.
-                        submission["shown_guard_blocked"] = submission.get("revision")
-                        self._save_state(state_key, state)
-                        return {"action": "block", "message":
-                                f"The approval card for plan rev {submission.get('revision')} was blocked: the plan "
-                                "text has not been shown in a visible chat message. Send ONE assistant message "
-                                "containing the complete plan file verbatim (no summary, no truncation), then call "
-                                "clarify again with exactly the same question and choices."}
+                    if not submission.get("shown_in_full") and not self._plan_shown_in_reply(state, submission):
+                        if not submission.get("shown_guard_blocked"):
+                            # Once per plan revision, recorded before anything is sent: the caller sends the plan, or
+                            # blocks this attempt when it can't. The next attempt goes through either way.
+                            submission["shown_guard_blocked"] = submission.get("revision")
+                            message = self._require_unseen_notice(submission)
+                            self._save_state(state_key, state)
+                            text = ""
+                            if self._plan_path_usable(state, submission.get("path")):
+                                with suppress(OSError, ValueError):
+                                    digest, content = plan_digest(submission["path"])
+                                    text = content if digest == submission.get("digest") else ""
+                            self._sending_plans.add(submission.get("rule_key"))
+                            return _UnseenPlan(
+                                state_key, submission.get("rule_key"),
+                                f"Plan rev {submission.get('revision')}: {os.path.basename(submission.get('path') or '')}",
+                                text, message)
                     call_id = str(kwargs.get("tool_call_id") or "")
                     card = submission.get("card") and "approval_card" in self._levers()
                     live = clarify.get("tool_call_id")
                     if not call_id or (live and live != call_id and (not card or (clarify["nonce"], live) in self._open_asks)):
                         return blocked
                     clarify["tool_call_id"] = call_id
+                    clarify["question"] = asked  # the answer is matched against the card the user really got
                     if card:
                         self._open_asks.add((clarify["nonce"], call_id))
                     self._save_state(state_key, state)
