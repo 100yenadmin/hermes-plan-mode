@@ -85,4 +85,4 @@ config_schema:
     type: list
     default: []
     label: Extra read-only tools
-    description: Exact tool names you vouch for as read-only. Plan mode lets them run while planning.
+    description: "Exact tool names you vouch for as read-only. Plan mode lets them run while planning. tool:action allows only that action of a tool, for example pulse:list."

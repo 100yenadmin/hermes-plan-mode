@@ -33,7 +33,8 @@ from .approval import (
 from .progress_card import ProgressCards
 from .render import (
     AGENT_HINT, AGENT_HINT_BRIDGE, KANBAN_HINT, BLOCKED_TOOL_MESSAGE, BRIDGE_TODO, BUILTIN_OVERRIDE, LEAN_EXECUTION, LOCAL_PLATFORMS,
-    BRIEF_FINAL, EDIT_BATCH, EXEC_SKILL_GUARD_MESSAGE, NO_COMMIT_BLOCK, SKILL_EXECUTION, executing_pointer, light_note,
+    BRIEF_FINAL, EDIT_BATCH, EXEC_SKILL_GUARD_MESSAGE, LIMITED_TOOL_MESSAGE, NO_COMMIT_BLOCK, SKILL_EXECUTION,
+    executing_pointer, light_note,
     block_receipt, finish_receipt, is_silent_reply, no_commits, plan_file_stamp, plan_text, planning_note, progress_card, response_footer, todo_progress,
 )
 
@@ -63,6 +64,11 @@ READ_ONLY_TOOLS = frozenset(
 PLAN_WRITERS = frozenset({"write_file", "patch"})
 PLAN_MODE_TOOL = "plan_mode"
 VOICE_REPLY_TOOL = "text_to_speech"
+# An extra_allowed_tools entry "tool:action". It has no effect on tools plan mode already allows or checks itself, nor on
+# these built-ins without an "action" argument, which would run their command with a made-up action beside it.
+_TOOL_ACTION_RE = re.compile(r"([^\s:]+):([^\s:]+)")
+_NOT_LIMITED_BY_ACTION = READ_ONLY_TOOLS | PLAN_WRITERS | {
+    PLAN_MODE_TOOL, VOICE_REPLY_TOOL, "skill_view", "terminal", "execute_code", "delegate_task"}
 REPORT_SKILL = "plan-mode-report-problem"
 REPORT_SKILL_DESCRIPTION = "Plan Mode: report a bug or problem"
 REPORT_SKILL_PATH = Path(__file__).resolve().parent.parent / "skills" / REPORT_SKILL / "SKILL.md"
@@ -1672,9 +1678,9 @@ class PlanModePlugin:
                     "terminal, code execution, delegation, connectors/MCP, messaging, browser "
                     "mutations, and unknown tools are blocked until /planmode approve."
                 )
-                allowed = sorted(self._extra_allowed_tools())
+                allowed = self._extra_allowed_text()
                 if allowed:  # the operator's allowlist is the effective policy; say so instead of claiming a block
-                    message += f" Exception: this configuration allows {', '.join(allowed)}."
+                    message += f" Exception: this configuration allows {allowed}."
                 if entered_by == "agent":
                     # The turn's pre_llm_call note has already run, so the plan format and commit rule come with the result.
                     agent_note = _AGENT_NOTE_BRIDGE if "bridge_calls" in self._note_levers() else _AGENT_NOTE
@@ -2169,7 +2175,7 @@ class PlanModePlugin:
         if self._configured_plan_skill():
             levers.discard("exec_skill_guard")  # a configured plan skill opts into skill-driven process
         if any(name in {"terminal", "execute_code"} or name.startswith(("delegate", "mcp"))
-               for name in self._extra_allowed_tools()):
+               for name in self._extra_allowed_tools() | self._extra_allowed_actions().keys()):
             levers.discard("blocked_tools")  # the note must not call a tool the operator allowed blocked
         return levers
 
@@ -2501,11 +2507,30 @@ class PlanModePlugin:
         footer = self._config("footer", "auto")
         return footer is False or str(footer).strip().lower() == "off"
 
-    def _extra_allowed_tools(self) -> set[str]:
+    def _extra_allowed_entries(self) -> list[str]:
         value = self._config("extra_allowed_tools", [])
         if not isinstance(value, list):
-            return set()
-        return {item.strip() for item in value if isinstance(item, str) and item.strip()}
+            return []
+        return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+    def _extra_allowed_tools(self) -> set[str]:
+        """Tools allowed whole. An entry with a colon is never one, so a malformed ``tool:`` can't allow the whole tool."""
+        return {item for item in self._extra_allowed_entries() if ":" not in item}
+
+    def _extra_allowed_actions(self) -> dict[str, list[str]]:
+        """``tool:action`` entries as tool -> actions, without tools allowed whole. A malformed entry allows nothing."""
+        whole = self._extra_allowed_tools() | _NOT_LIMITED_BY_ACTION
+        allowed: dict[str, list[str]] = {}
+        for item in self._extra_allowed_entries():
+            match = _TOOL_ACTION_RE.fullmatch(item)
+            if match and match[1] not in whole and match[2] not in allowed.setdefault(match[1], []):
+                allowed[match[1]].append(match[2])
+        return allowed
+
+    def _extra_allowed_text(self) -> str:
+        actions = self._extra_allowed_actions()
+        return ", ".join(f"{name} (only {', '.join(actions[name])})" if name in actions else name
+                         for name in sorted(self._extra_allowed_tools() | actions.keys()))
 
     def _prepare_submission(
         self, state_key: str, state: dict[str, Any], args: dict, tool_call_id: str,
@@ -2755,6 +2780,13 @@ class PlanModePlugin:
                         f"Use only absolute paths resolving inside {plans_dir}; relative, outside, "
                         "traversal, and symlink-escaping targets are refused.",
                     )
+                allowed_actions = self._extra_allowed_actions().get(name)
+                if allowed_actions:
+                    # Exact and case-sensitive on purpose: the tool, not plan mode, decides what " List" would mean.
+                    if call_args.get("action") in allowed_actions:
+                        return None
+                    return {"action": "block", "message": LIMITED_TOOL_MESSAGE.format(
+                        name=name, actions=", ".join(allowed_actions))}
                 if "blocked_tools" in self._note_levers():
                     return {"action": "block", "message": BLOCKED_TOOL_MESSAGE.format(name=name or "unknown tool")}
                 return _block_message(name or "unknown tool")
@@ -3112,6 +3144,8 @@ class PlanModePlugin:
                     if "light_notes" in self._levers():
                         state["light_note_seen"] = True
                         self._save_state(state_key, state)
+                    if not short and self._extra_allowed_actions():  # the note says only read-only tools work
+                        note += f"\nException: this configuration allows {self._extra_allowed_text()}."
                     if self._agent_owned(state) and not short:
                         note += " " + (_AGENT_NOTE_BRIDGE if "bridge_calls" in self._note_levers() else _AGENT_NOTE)
                     if builtin and not short:

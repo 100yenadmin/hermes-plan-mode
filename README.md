@@ -306,7 +306,7 @@ plan-mode row under **Capabilities ▸ Plugins**.
 | Progress card (`progress_card`) | on | While an approved plan is being built, one message lists its steps and updates as they finish. Shown on Desktop, the TUI and chat platforms that edit messages in place (Telegram, Discord, Slack, Matrix, Mattermost, WhatsApp, Feishu, DingTalk, Google Chat); needs Hermes 0.22.7 or newer. The classic CLI shows Hermes' own todo list instead |
 | Finish hold (`finish_hold`) | `on` | After edits made with Hermes' file tools (`write_file`, `patch`) on a user turn, Hermes can prompt the agent once to continue an approved plan with open todos; changes made only through shell commands do not trigger it. The hold skips turns Hermes marks as internal. If you send a message into a turn Hermes started (a steer), that turn counts as yours; on a Hermes without the `pre_api_request` hook it stays internal and is not held. Unmarked turns, including another agent's message delivered as an ordinary user message, are treated as user turns. The agent can stop after saying what is blocked, needs your decision, is waiting on a process or reply, or that you asked it to stop or to do something else. It can also cancel an unnecessary todo and say why. The hold skips turns where you just denied an edit through edit review, and silent replies stay silent. Set `finish_hold: off` to disable the prompt. |
 | Chat footer (`footer`) | `auto` | `auto` or `off`: the one-line plan/progress footer on chat platforms. Off also turns off the approval pointer and the blocked-calls line on every surface |
-| Extra read-only tools (`extra_allowed_tools`) | none | Exact tool names you vouch for as read-only; plan mode lets them run |
+| Extra read-only tools (`extra_allowed_tools`) | none | Exact tool names you vouch for as read-only; plan mode lets them run. `tool:action` allows only calls with that `action` (see below) |
 | Plan profile (`plan_profile`) | `lean` | `lean`: faster, leaner compact plans (see below). `classic`: the 0.3.5 behaviour. Lean applies with Plan style `compact` and no Plan skill |
 | Approval card (`approval_card`) | on | Ask for plan approval with one card in the lean profile. Off uses Hermes' approval prompt and wins over `levers` and `PLAN_MODE_LEVERS`. Change it between plans: it takes effect at once, and turning it off stops per-edit review of a running plan |
 | Questions (`questions`) | `normal` | `normal`: the agent asks only what reading the code cannot settle (in the lean profile it prefers one question; say "grill me" for more). `thorough`: it interviews you before every plan, one decision per question with a recommended choice, until no open choice is left, and the plan is asked to record each answer as your decision. Applies to every profile |
@@ -516,6 +516,17 @@ plugins:
 ```
 
 - `extra_allowed_tools` is an explicit policy override: the operator vouches that those tools are read-only.
+  - **One action of a tool:** `["pulse:respond", "pulse:list"]` allows a `pulse` call only when its `action` argument is
+    exactly `respond` or `list` (same case, no spaces); its other actions stay blocked, and the refusal names the
+    allowed ones. A plain `pulse` allows the whole tool, also next to `pulse:list`. Quote the entries: YAML reads
+    `pulse: list` as something else.
+  - An entry with a colon that is not exactly `tool:action` allows nothing, so a tool whose own name has a colon can't be
+    allowed. A `tool:action` entry has no effect for `terminal`, `execute_code`, `delegate_task` and the tools plan mode
+    checks itself (such as `write_file`). A plain entry does: `terminal` lets every command run while planning.
+  - Use it only for a tool that picks what it does by its own `action` argument. Plan mode does not check that: a tool
+    that ignores `action` would run whatever the rest of the call says.
+  - If you add a `tool:action` entry while planning, turn plan mode off and on once, so the agent's note names the new
+    action. A plan that is waiting for your approval must then be submitted again.
 - `allow_gateway_injection` is a core Hermes setting, outside `settings`, so it is not in the form. It lets this
   plugin queue a message into a gateway or TUI/Desktop session; the plugin uses it only to start implementation
   after a typed `/planmode approve`.
@@ -763,7 +774,7 @@ Claude Code (Opus 5.5, a different model) is shown for context only:
 - **TUI `/background` and `btw`** side agents run under their own task id with no public link to the parent session.
   They keep full tools while the parent chat is in plan mode.
 - **Argument-rewriting plugins.** Another plugin's `modify` directive can rewrite arguments after this plugin checked
-  them. Avoid combining them on plan writers.
+  them. Avoid combining them on plan writers and on tools you allow by `tool:action`.
 - **Plan-root race.** The plugin revalidates `.hermes` and `.hermes/plans` before each plan write, but does not own
   Hermes' eventual file open. Do not let other processes change the plan root during plan mode.
 - **TUI profile scope.** If the TUI resolves the command in a different profile than the session, the plugin refuses
@@ -883,6 +894,17 @@ Checked on Hermes 0.23.3 (classic CLI) with plan-mode 1.6.0, Promise Keeper 0.1.
         settings:
           extra_allowed_tools: [canvas_draw, canvas_update, canvas_get, canvas_next]
   ```
+
+- **HeartBeat** (checked on Hermes 1.0.8 with HeartBeat 0.6.8) wakes the agent for reminders through its `pulse` tool.
+  While planning that tool is blocked, so a reminder that comes due runs without a message to you and counts as done.
+  `extra_allowed_tools: ["pulse:respond", "pulse:list"]` lets a due reminder answer. The agent's own calls to set, change or
+  cancel wakes stay blocked until you approve. `respond` still acts on the wake it answers, only in that wake's own turn:
+  - With the answer "done", a repeating reminder ends for good. In effect, that cancels it. This is how HeartBeat works
+    outside planning too.
+  - It can move the next time of a wake that repeats at an interval (HeartBeat 0.6.8 ignores this for one-time and cron
+    wakes) and replace the wake's scratch notes.
+  - HeartBeat may then act by itself: start a linked role's turn early, or set a one-time "Report back" wake when it is
+    holding the chat's messages.
 
 ## How to test
 

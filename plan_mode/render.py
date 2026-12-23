@@ -114,6 +114,10 @@ BLOCKED_TOOL_MESSAGE = (
     "Plan mode is on: {name} is blocked until the user approves the plan. Commands and tests run only after "
     "approval: put them in the plan's test plan and do not retry blocked tools."
 )
+LIMITED_TOOL_MESSAGE = (
+    "Plan mode is on: this {name} call is blocked. Until the user approves the plan, {name} works only with "
+    "action {actions}."
+)
 SKILL_POLICY = (
     "While planning, this overrides the system prompt's rule to load matching skills: plan mode sets the process "
     "and this plan format, so do not load skills about planning, plan writing, brainstorming, TDD, debugging, "
