@@ -144,6 +144,8 @@ def test_a_waiting_and_a_rejected_plan_keep_the_limit(plugin, submitted_plan):
     plugin.command("reject add a rollback")
     assert plugin._load_state("sk:unit-session")["submission"]["status"] == "rejected"
     assert told in plugin.pre_llm_call(session_id="s1")["context"]
+    assert plugin.pre_tool_call("wakes", {"action": "respond"}) is None
+    assert blocked(plugin.pre_tool_call("wakes", {"action": "create"}))
 
 
 def test_leaving_plan_mode_ends_the_limit(planning, plugin):

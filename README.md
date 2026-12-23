@@ -525,7 +525,8 @@ plugins:
     checks itself (such as `write_file`). A plain entry does: `terminal` lets every command run while planning.
   - Use it only for a tool that picks what it does by its own `action` argument. Plan mode does not check that: a tool
     that ignores `action` would run whatever the rest of the call says.
-  - If you change this setting while planning, turn plan mode off and on once, so the agent is told what is allowed now.
+  - If you add a `tool:action` entry while planning, turn plan mode off and on once, so the agent's note names the new
+    action. A plan that is waiting for your approval must then be submitted again.
 - `allow_gateway_injection` is a core Hermes setting, outside `settings`, so it is not in the form. It lets this
   plugin queue a message into a gateway or TUI/Desktop session; the plugin uses it only to start implementation
   after a typed `/planmode approve`.
@@ -900,7 +901,8 @@ Checked on Hermes 0.23.3 (classic CLI) with plan-mode 1.6.0, Promise Keeper 0.1.
   cancel wakes stay blocked until you approve. `respond` still acts on the wake it answers, only in that wake's own turn:
   - With the answer "done", a repeating reminder ends for good. In effect, that cancels it. This is how HeartBeat works
     outside planning too.
-  - It can move the wake's next time and replace the wake's notes.
+  - It can move the next time of a wake that repeats at an interval (HeartBeat 0.6.8 ignores this for one-time and cron
+    wakes) and replace the wake's scratch notes.
   - HeartBeat may then act by itself: start a linked role's turn early, or set a one-time "Report back" wake when it is
     holding the chat's messages.
 
