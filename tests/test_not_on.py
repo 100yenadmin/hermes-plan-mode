@@ -36,12 +36,35 @@ def test_plan_in_a_read_only_folder_stops_and_says_why(plugin, read_only):
 
 
 def test_older_hermes_gets_the_notice_with_the_reply(plugin, read_only):
-    plugin.ctx.settings["footer"] = False
     plugin.pre_llm_call(user_message=_BUILTIN_PROMPT, **TURN)  # Hermes 0.21 ignores the block and runs the turn
     reply = plugin.transform_llm_output("Here is a plan.", **TURN)
     assert reply.startswith("Here is a plan.\n\n⚠️ Plan mode is NOT on, because ")
     assert "Nothing was locked while I wrote this reply." in reply and "I stopped here" not in reply
     assert "NOT on" not in (plugin.transform_llm_output("Next reply.", **{**TURN, "turn_id": "t2"}) or "")
+
+
+@pytest.mark.parametrize("reply", ["", "NO_REPLY", "Done.\n[SILENT]"])
+def test_older_hermes_keeps_a_silent_reply_silent(plugin, read_only, reply):
+    plugin.pre_llm_call(user_message=_BUILTIN_PROMPT, **TURN)
+    assert plugin.transform_llm_output(reply, **TURN) is None
+
+
+def test_footer_off_leaves_the_reply_to_other_plugins(plugin, read_only):
+    plugin.ctx.settings["footer"] = False
+    plugin.pre_llm_call(user_message=_BUILTIN_PROMPT, **TURN)
+    assert plugin.transform_llm_output("Here is a plan.", **TURN) is None
+    assert plugin._not_on_notices == {}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not delete the folder a process works in")
+def test_a_deleted_working_folder_is_told_too(plugin, session_env, tmp_path, monkeypatch):
+    session_env.pop("TERMINAL_CWD", None)
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    assert plugin.command("on").startswith("Plan mode is NOT on, because it can't create its folder for plans, .hermes/plans in")
+    assert plugin.pre_llm_call(user_message=_BUILTIN_PROMPT, **TURN)["message"].startswith("⚠️ Plan mode is NOT on")
 
 
 def test_planmode_on_says_the_same(plugin, read_only):

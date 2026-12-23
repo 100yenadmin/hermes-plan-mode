@@ -10,7 +10,7 @@
 - **You are told when plan mode did not switch on** (#122). If `/plan` could not lock the session, for example because
   Hermes runs in a read-only folder, it went on without the lock and said nothing. Now it stops before the model starts
   and says "Plan mode is NOT on, because …" with what to do about it. `/planmode on` says the same. Hermes before 0.23
-  can't stop the turn; there the notice follows the reply.
+  can't stop the turn; there the notice follows the reply, except with `footer: off` or a silent reply.
 - **`/plan` with a picture attached locks too.**
 
 ## 1.9.0 - 2026-12-24

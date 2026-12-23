@@ -1738,7 +1738,8 @@ class PlanModePlugin:
                 except ValueError as exc:
                     return f"{not_on}{exc}. Use a folder without that link, then try again."
                 except OSError as exc:
-                    where = exc.filename or os.path.join(self._session_cwd(), ".hermes", "plans")
+                    # No file name: the working folder itself is gone, so it can't be looked up again here.
+                    where = exc.filename or ".hermes/plans in the folder Hermes was started in"
                     return (
                         f"{not_on}it can't create its folder for plans, {where} ({exc.strerror or type(exc).__name__}). "
                         "Start Hermes in a folder it can write to (for a background service, set its working directory), "
@@ -3905,11 +3906,11 @@ class PlanModePlugin:
 
     def transform_llm_output(self, response_text: str = "", **kwargs: Any) -> str | None:
         reason = self._not_on_notices.pop(str(kwargs.get("turn_id") or kwargs.get("session_id") or ""), "")
-        if reason:
-            if reason in response_text:
-                return None  # Hermes ended the turn with the notice
-            return f"{response_text.rstrip()}\n\n⚠️ {reason} {_NOT_ON_IGNORED}".lstrip()
+        if reason and reason in response_text:
+            return None  # Hermes ended the turn with the notice
         try:
+            if reason and not self._footer_off() and not is_silent_reply(response_text):
+                return f"{response_text.rstrip()}\n\n⚠️ {reason} {_NOT_ON_IGNORED}".lstrip()
             platform = str(kwargs.get("platform") or "").strip().lower()
             if platform in _NO_TURN_NOTE_PLATFORMS:
                 return None  # child turns belong to the parent
