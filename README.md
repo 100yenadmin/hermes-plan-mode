@@ -898,9 +898,11 @@ Checked on Hermes 0.23.3 (classic CLI) with plan-mode 1.6.0, Promise Keeper 0.1.
   While planning that tool is blocked, so a reminder that comes due runs without a message to you and counts as done.
   `extra_allowed_tools: ["pulse:respond", "pulse:list"]` lets a due reminder answer. The agent's own calls to set, change or
   cancel wakes stay blocked until you approve. `respond` still acts on the wake it answers, only in that wake's own turn:
-  it can end the wake for good (also a repeating one), move a repeating wake's next time and replace the wake's notes.
-  HeartBeat may then act by itself: start a linked role's turn early, or set a one-time "Report back" wake when it is
-  holding the chat's messages.
+  - With the answer "done", a repeating reminder ends for good. In effect, that cancels it. This is how HeartBeat works
+    outside planning too.
+  - It can move the wake's next time and replace the wake's notes.
+  - HeartBeat may then act by itself: start a linked role's turn early, or set a one-time "Report back" wake when it is
+    holding the chat's messages.
 
 ## How to test
 
