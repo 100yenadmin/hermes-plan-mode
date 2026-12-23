@@ -8,6 +8,15 @@
   your embedding provider, and in LCM-X start a model download; the README lists what they do.
 - **Tested on Hermes 1.0.8** (#131). CI now runs the suite on it. The tests that use Hermes internals that moved now
   work on old and new versions.
+- **The approval prompt waits for the plan to be shown** (#124). After `plan_mode(action="submit")`, the first approval
+  `clarify` (card or prompt) of each plan revision is blocked until the plan file's own text appeared complete in a
+  visible assistant reply of the same activation (a reply shown before a restart still counts, and so does one shown
+  before `submit`). A model that skipped the display step, or only showed a summary, could previously open the
+  approval buttons for a plan the user had not seen. The next attempt is allowed, so a plan printed with small
+  differences does not get stuck; an approval the user clicked is never refused by this check. When the local classic
+  CLI displayed a short plan file inline (`shown_in_full`, with `write_once` on and a local terminal), that terminal
+  display satisfies the check, and the existing stale-digest check still refuses an approval when the plan file is
+  missing or changed after submission.
 
 ## 1.8.0 - 2026-12-23
 

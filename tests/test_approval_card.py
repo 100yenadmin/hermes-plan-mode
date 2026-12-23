@@ -1,13 +1,14 @@
 """PR-A approval decisions, using the host's real clarify result envelope."""
 import copy
 import json
+from pathlib import Path
 
 import pytest
 
 from plan_mode import plugin as pm
 from plan_mode import render
 from test_levers import IDS, make_plugin, write_plan
-from test_plan_mode import session_env
+from test_plan_mode import session_env, show_plan
 
 
 APPROVE = "Approve, auto-accept edits"
@@ -37,6 +38,10 @@ def host_result(card, answer=APPROVE, outcome="submitted", **response):
 
 def answer_card(plugin, card, answer=APPROVE, outcome="submitted", **response):
     args = ask_args(card)
+    submission = state(plugin).get("submission") or {}
+    plan_path = submission.get("path")
+    if isinstance(plan_path, str) and Path(plan_path).is_file():
+        show_plan(plugin, plan_path)
     assert plugin.pre_tool_call("clarify", args, tool_call_id="ask") is None
     result = host_result(card, answer, outcome, **response)
     plugin.post_tool_call("clarify", args, tool_call_id="ask", status="ok", result=result)
@@ -55,7 +60,9 @@ def card(make_plugin, session_env):
     session_env["HERMES_SESSION_PLATFORM"] = "cli"
     plugin = make_plugin("approval_card")
     path = write_plan(plugin)
-    return plugin, path, submit(plugin, path)
+    result = submit(plugin, path)
+    show_plan(plugin, path)
+    return plugin, path, result
 
 
 def test_card_submission(card):
@@ -149,6 +156,7 @@ def test_061_bare_approve_refuses_changed_submission(make_plugin, status):
     plugin = make_plugin("approval_card")
     path = write_plan(plugin, "# Plan\n\n## Steps\n1. Inspect\n")
     result = submit(plugin, path)
+    show_plan(plugin, path)
     if status == "rejected":
         answer_card(plugin, result, KEEP)
     path.write_bytes(b"# Plan\n\n## Steps\n1. Implement\n2. Verify\n")
@@ -416,7 +424,9 @@ def test_reused_call_id_in_other_session_does_not_block_reask(card, session_env)
     plugin, _, first = card
     assert plugin.pre_tool_call("clarify", ask_args(first), tool_call_id="call_0") is None
     session_env["HERMES_SESSION_KEY"] = "second-session"
-    second = submit(plugin, write_plan(plugin))
+    second_path = write_plan(plugin)
+    second = submit(plugin, second_path)
+    show_plan(plugin, second_path)
     # A persisted ask from an earlier process, while A still has a live call_0.
     current = plugin._load_state("sk:second-session")
     current["submission"]["clarify"]["tool_call_id"] = "call_0"

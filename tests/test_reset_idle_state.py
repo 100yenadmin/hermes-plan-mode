@@ -7,7 +7,7 @@ import pytest
 from plan_mode import plugin as pm
 from test_approval_card import answer_card
 from test_levers import make_plugin
-from test_plan_mode import session_env
+from test_plan_mode import session_env, show_plan
 
 
 @pytest.fixture
@@ -32,6 +32,7 @@ def idle_chat(make_plugin, session_env, tmp_path, monkeypatch):
         submit_args = {"action": "submit", "path": str(path)}
         assert plugin.pre_tool_call("plan_mode", submit_args, tool_call_id="submit") is None
         card = json.loads(plugin.tool(submit_args))
+        show_plan(plugin, path)
         answer_card(plugin, card)
         state = plugin._load_state("sk:" + chat)
         assert not state["active"] and state["phase"] == "executing"

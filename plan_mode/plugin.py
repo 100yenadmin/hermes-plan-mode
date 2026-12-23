@@ -10,6 +10,7 @@ the plugin load on older Hermes versions and refuse activation cleanly.
 from __future__ import annotations
 
 from collections import OrderedDict
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import difflib
@@ -570,12 +571,16 @@ def _reset_plan_once_visibility() -> None:
         _PLAN_ONCE_DISPLAY_SNAPSHOTS.clear()
 
 
-def _plan_once_visible(*, provider: str = "", codex: bool = False) -> bool:
-    """Require both the session's initial and current interim display policy."""
+def _session_display_policy() -> tuple[bool, bool, str] | None:
+    """(interim, commentary, config provider) after this session's first-seen display snapshot.
+
+    Hermes reads its display flags when it builds the agent and keeps them for that session, so a
+    flag enabled mid-session must not count as visible. None when the policy cannot be read.
+    """
     try:
         session_id = _tui_ui_session_id()
         if not session_id:
-            return False
+            return None
         server = sys.modules["tui_gateway.server"]
         # Capture needs this (Hermes v2026.9.24+); without it the note must not promise a saved reply.
         from agent.history_commentary import visible_commentary  # noqa: F401
@@ -590,11 +595,9 @@ def _plan_once_visible(*, provider: str = "", codex: bool = False) -> bool:
         config = load_user_config_effective(path, fail_closed=True)
         display = config.get("display", {})
         if not isinstance(display, dict):
-            return False
+            return None
         model = config.get("model")
-        provider = provider or (model.get("provider", "") if isinstance(model, dict) else "")
-        # pre_llm_call has no provider kwarg; unknown providers fail conservatively.
-        needs_commentary = codex or not provider or provider == "openai-codex"
+        config_provider = str(model.get("provider", "") or "") if isinstance(model, dict) else ""
         interim = bool(is_truthy_value(display.get("interim_assistant_messages", True)))
         # Hermes reads this flag with bool() for the agent and is_truthy_value() for history; require both.
         commentary = (bool(display.get("show_commentary", True))
@@ -608,8 +611,70 @@ def _plan_once_visible(*, provider: str = "", codex: bool = False) -> bool:
                 _PLAN_ONCE_DISPLAY_SNAPSHOTS[session_id] = snapshot
                 if len(_PLAN_ONCE_DISPLAY_SNAPSHOTS) > 256:
                     _PLAN_ONCE_DISPLAY_SNAPSHOTS.pop(next(iter(_PLAN_ONCE_DISPLAY_SNAPSHOTS)))
-        interim = snapshot[0] and interim
-        commentary = snapshot[1] and commentary
+        return bool(snapshot[0] and interim), bool(snapshot[1] and commentary), config_provider
+    except Exception:
+        return None
+
+
+def _config_display_flag(name: str, platform: str = "") -> bool:
+    """A display flag for a non-TUI session, resolved like the host; fail closed when unreadable."""
+    try:
+        from hermes_cli.config import load_config
+        from utils import is_truthy_value
+
+        config = load_config()
+        if not isinstance(config, dict):
+            return False
+        key = str(platform or "").strip().lower()
+        if key in {"", "cli", "terminal", "local"}:
+            display = config.get("display", {})
+            if not isinstance(display, dict):
+                return False
+            value = display.get(name, True)
+        else:
+            try:
+                from gateway.display_config import resolve_display_setting
+                value = resolve_display_setting(config, key, name, fallback=True)
+            except ImportError:
+                display = config.get("display", {})
+                if not isinstance(display, dict):
+                    return False
+                value = display.get(name, True)
+        # Hermes reads display flags with bool() for the agent and is_truthy_value() for history.
+        return bool(value) and bool(is_truthy_value(value))
+    except Exception:
+        return False
+
+
+def _commentary_display_visible(platform: str = "") -> bool:
+    """Whether Hermes shows Codex commentary: TUI sessions use the display snapshot, others their config."""
+    if _tui_ui_session_id():
+        policy = _session_display_policy()
+        return bool(policy and policy[1])
+    return _config_display_flag("show_commentary", platform)
+
+
+def _reply_displays_interim(platform: str = "") -> bool:
+    """Whether Hermes delivers interim assistant text on this session/platform; fail closed when unreadable."""
+    try:
+        if _tui_ui_session_id():
+            policy = _session_display_policy()
+            return bool(policy and policy[0])
+        return _config_display_flag("interim_assistant_messages", platform)
+    except Exception:
+        return False
+
+
+def _plan_once_visible(*, provider: str = "", codex: bool = False) -> bool:
+    """Require both the session's initial and current interim display policy."""
+    try:
+        policy = _session_display_policy()
+        if policy is None:
+            return False
+        interim, commentary, config_provider = policy
+        provider = provider or config_provider
+        # pre_llm_call has no provider kwarg; unknown providers fail conservatively.
+        needs_commentary = codex or not provider or provider == "openai-codex"
         return interim and (not needs_commentary or commentary)
     except Exception:
         return False
@@ -784,6 +849,9 @@ class PlanModePlugin:
         self._card_baselines: OrderedDict[str, dict] = OrderedDict()
         self._hook_platforms: OrderedDict[str, str] = OrderedDict()
         self._reply_captures: dict[tuple[str, str], tuple[Any, str, bool, str, str]] = {}
+        # state key -> recent (activation id, whitespace-collapsed visible reply text), so an approval
+        # card cannot be opened before the plan itself appeared in a message the user could see.
+        self._visible_replies: dict[str, list[tuple[str, str]]] = {}
         manager_home = getattr(getattr(ctx, "_manager", None), "home_path", None)
         self._registration_profile = self._profile_name_for_home(manager_home)
 
@@ -2275,8 +2343,145 @@ class PlanModePlugin:
             return "", "The proposed_plan inner text exceeds 64 KiB."
         return text + "\n", ""
 
+    @staticmethod
+    def _visible_reply_text(assistant_message: Any, provider: str = "", **kwargs: Any) -> str:
+        """The public text of an assistant message as Hermes displays it; "" when nothing reaches the user."""
+        try:
+            def field(name: str) -> Any:
+                return (assistant_message.get(name) if isinstance(assistant_message, dict)
+                        else getattr(assistant_message, name, None))
+
+            codex = field("codex_message_items") is not None or provider == "openai-codex"
+            content = field("content")
+            if isinstance(content, str):
+                text = content
+            elif isinstance(content, list):
+                text = _row_text(content)
+            else:
+                text = ""
+            tool_calls = field("tool_calls") or []
+            names = []
+            for call in tool_calls:
+                function = call.get("function") if isinstance(call, dict) else getattr(call, "function", None)
+                if isinstance(function, dict):
+                    names.append(str(function.get("name") or ""))
+                else:
+                    names.append(str(getattr(function, "name", "") or ""))
+            platform = str(kwargs.get("platform") or "")
+            streamed = kwargs.get("first_chunk_at") is not None
+            commentary = ""
+            commentary_items_present = False
+            if codex:
+                from agent.history_commentary import visible_commentary
+                try:  # public from Hermes 0.22; a private name before
+                    from agent.history_commentary import commentary_items
+                except ImportError:
+                    from agent.history_commentary import _commentary_items as commentary_items
+                parts = commentary_items({"codex_message_items": field("codex_message_items")})
+                commentary_items_present = bool(parts)
+                # API streaming (first_chunk_at) is not commentary delivery: without interim messages Hermes
+                # routes codex commentary to the hidden reasoning channel, so require the interim display path.
+                if parts and _commentary_display_visible(platform) and _reply_displays_interim(platform):
+                    commentary = "\n\n".join(part for raw in parts if (part := visible_commentary(raw)))
+            if tool_calls:
+                if commentary_items_present:
+                    text = commentary  # Hermes shows the commentary, not the partial final content
+                elif not (streamed or "clarify" in names or _reply_displays_interim(platform)):
+                    text = ""  # interim off, not streamed and not clarify: Hermes drops this prose
+                else:
+                    text = "\n\n".join(part for part in (commentary, text) if part)
+            else:
+                text = "\n\n".join(part for part in (commentary, text) if part)
+            if text:
+                with suppress(Exception):  # unit-test hosts without Hermes; real hosts provide the stripper
+                    from agent.agent_runtime_helpers import strip_think_blocks
+                    text = strip_think_blocks(None, text)
+            return text.strip()
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _plan_path_usable(state: dict[str, Any], path: Any) -> bool:
+        """Only read a plan back while it still resolves inside the fixed plans directory."""
+        plans_dir = state.get("plans_dir")
+        return (isinstance(path, str) and isinstance(plans_dir, str)
+                and _plans_dir_is_still_safe(plans_dir) and _path_is_inside(path, plans_dir))
+
+    @staticmethod
+    def _read_plan(path: str) -> tuple[str, str] | None:
+        """(sha256 hex, normalised text) for a plan up to 1 MiB; None when missing, unreadable or oversized."""
+        try:
+            with open(path, "rb") as stream:
+                data = stream.read(1024 * 1024 + 1)
+        except OSError:
+            return None
+        if len(data) > 1024 * 1024:
+            return None
+        return hashlib.sha256(data).hexdigest(), " ".join(data.decode("utf-8", errors="replace").split())
+
+    def _remember_visible_reply(self, assistant_message: Any, kwargs: dict[str, Any]) -> None:
+        """Record public reply text per active session, for the plan-shown approval check."""
+        try:
+            if _delegated_child():
+                return  # a child shares the parent's key; its reply is not the parent's public reply
+            identity = derive_session_identity(str(kwargs.get("platform") or ""))
+            if not identity.key or identity.unsupported or identity.non_cli_without_key:
+                return
+            with self._lock:
+                key, state = self._state_for_hook(identity)
+                if not key or not state.get("active"):
+                    return  # no reply text is computed for inactive sessions
+                call_kwargs = {key: value for key, value in kwargs.items() if key != "provider"}
+                text = " ".join(self._visible_reply_text(
+                    assistant_message, str(kwargs.get("provider") or ""), **call_kwargs).split())
+                if not text:
+                    return
+                activation = str(state.get("activation_id") or "")
+                # Match the pending plan with the whole text, before the retention limit can drop an oversized reply.
+                submission = state.get("submission") or {}
+                path = submission.get("path")
+                if (activation and submission.get("status") == "awaiting"
+                        and submission.get("shown_in_reply") != activation
+                        and isinstance(path, str) and self._plan_path_usable(state, path)):
+                    plan = self._read_plan(path)
+                    digest = submission.get("digest")
+                    if (plan is not None and plan[1] and plan[1] in text
+                            and (not isinstance(digest, str) or not digest or plan[0] == digest)):
+                        submission["shown_in_reply"] = activation
+                        self._save_state(key, state)
+                if len(text) <= 400_000:  # the cache stays bounded; oversized replies were matched above
+                    entries = self._visible_replies.setdefault(key, [])
+                    entries.append((activation, text))
+                    del entries[:-4]
+                    while len(self._visible_replies) > 32:
+                        self._visible_replies.pop(next(iter(self._visible_replies)))
+        except Exception:
+            return
+
+    def _plan_shown_in_reply(self, state: dict, submission: dict) -> bool:
+        """True when the plan was shown in a visible reply of this activation (or the stale check owns it)."""
+        try:
+            activation = str(state.get("activation_id") or "")
+            if activation and submission.get("shown_in_reply") == activation:
+                return True
+            path = submission.get("path")
+            if not isinstance(path, str) or not self._plan_path_usable(state, path):
+                return False
+            plan = self._read_plan(path)
+            if plan is None:
+                return True  # missing or unreadable: the stale-digest check refuses the approval itself
+            digest = submission.get("digest")
+            if isinstance(digest, str) and digest and plan[0] != digest:
+                return True  # plan changed after submission: the stale-digest check refuses the approval
+            return False
+        except Exception:
+            return False
+
     def post_api_request(self, assistant_message: Any = None, **kwargs: Any) -> None:
         """Capture only public reply text, paired with dispatch's effective call IDs."""
+        self._remember_visible_reply(assistant_message, kwargs)
+        if _delegated_child():
+            return  # a child shares the parent's key; never capture its reply for the parent
         if "plan_once" not in self._levers():
             return
         try:
@@ -2563,10 +2768,16 @@ class PlanModePlugin:
         rule_key = make_rule_key(state.get("activation_id") or "", revision, digest)
         self._forget_submission(state)
         state["revision"] = revision
+        activation = str(state.get("activation_id") or "")
+        needle = " ".join(text.split())
+        shown = bool(activation) and bool(needle) and any(
+            act == activation and needle in cached
+            for act, cached in self._visible_replies.get(state_key, []))
         state["submission"] = {
             "revision": revision, "digest": digest, "path": path, "rule_key": rule_key,
             "tool_call_id": tool_call_id or None, "status": "pending", "submitted_at": _utc_now(),
             "shown_in_full": self._shown_in_full(state, path, digest),
+            "shown_in_reply": activation if shown else None,
         }
         storage_key = _state_storage_key(state_key)
         if self._card_path(storage_key):
@@ -2729,6 +2940,19 @@ class PlanModePlugin:
                             or not isinstance(choices, list) or not all(isinstance(item, str) for item in choices)
                             or [item.strip() for item in choices] != clarify["choices"]):
                         return blocked
+                    if not submission.get("shown_in_full") and not self._plan_shown_in_reply(state, submission):
+                        if not submission.get("shown_guard_blocked"):
+                            # Block the first approval attempt of this plan revision; the next one goes through,
+                            # so an exact-match miss costs one repeated plan instead of a stuck approval.
+                            submission["shown_guard_blocked"] = submission.get("revision")
+                            self._save_state(state_key, state)
+                            return _block_message(
+                                PLAN_MODE_TOOL,
+                                f"The approval card for plan rev {submission.get('revision')} was blocked: the plan "
+                                "text has not been shown in a visible chat message. Send ONE assistant message "
+                                "containing the complete plan file verbatim (no summary, no truncation), then call "
+                                "clarify again with exactly the same question and choices; the next attempt is allowed.",
+                            )
                     call_id = str(kwargs.get("tool_call_id") or "")
                     card = submission.get("card") and "approval_card" in self._levers()
                     live = clarify.get("tool_call_id")

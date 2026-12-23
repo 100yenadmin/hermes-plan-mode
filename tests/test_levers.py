@@ -10,7 +10,7 @@ import pytest
 from plan_mode import plugin as pm
 from plan_mode import render
 from plan_mode.approval import approval_text
-from test_plan_mode import FakeContext, session_env
+from test_plan_mode import FakeContext, session_env, show_plan
 
 pytestmark = pytest.mark.usefixtures("directive_lean")  # the directive path; see conftest.directive_lean
 
@@ -354,6 +354,7 @@ def test_approved_text(make_plugin, route, profile):
         result = json.loads(plugin.tool({"action": "submit"}))
         clarify = result["clarify"]
         args = {"questions": [clarify]}
+        show_plan(plugin, path)
         assert plugin.pre_tool_call("clarify", args, tool_call_id="clarify") is None
         payload = {"question": clarify["question"], "user_response": clarify["choices"][0]}
         if route == "clarify_list":
@@ -591,6 +592,7 @@ def test_042_approval_paths(make_plugin, enabled, route):
         else:
             clarify = result["clarify"]
             args = {"questions": [clarify]}
+            show_plan(plugin, path)
             assert plugin.pre_tool_call("clarify", args, tool_call_id="clarify") is None
             payload = json.dumps({"question": clarify["question"], "user_response": clarify["choices"][0]})
             plugin.post_tool_call("clarify", args, tool_call_id="clarify", status="ok", result=payload)
@@ -832,6 +834,7 @@ def test_044_execution_levers_on_every_approval_path(make_plugin, enabled, route
         else:
             clarify = result["clarify"]
             args = {"questions": [clarify]}
+            show_plan(plugin, path)
             assert plugin.pre_tool_call("clarify", args, tool_call_id="clarify") is None
             payload = json.dumps({"question": clarify["question"], "user_response": clarify["choices"][0]})
             plugin.post_tool_call("clarify", args, tool_call_id="clarify", status="ok", result=payload)

@@ -8,7 +8,7 @@ import pytest
 from plan_mode import plugin as pm
 from test_approval_card import APPROVE, KEEP, answer_card, ask_args, submit
 from test_levers import IDS, make_plugin, write_plan
-from test_plan_mode import session_env
+from test_plan_mode import session_env, show_plan
 
 
 POINTER = "⏸ Plan rev {revision} is waiting for your approval: type /planmode approve to approve it, or say what to change."
@@ -26,6 +26,7 @@ def awaiting(request, make_plugin, session_env):
     plugin = make_plugin("approval_card")
     path = write_plan(plugin)
     card = submit(plugin, path)
+    show_plan(plugin, path)
     key = pm.derive_session_identity().key
     current = plugin._load_state(key)
     assert current["active"] and current["submission"]["status"] == "awaiting"
