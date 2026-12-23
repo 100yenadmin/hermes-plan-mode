@@ -44,6 +44,11 @@ READ_ONLY_TOOLS = frozenset(
         "browser_snapshot",
         "browser_vision",
         "clarify",
+        # Look-ups of the LCM memory plugins (LCM-X, hermes-lcm). Exact names: other lcm_ tools can write or repair.
+        "lcm_describe",
+        "lcm_expand",
+        "lcm_grep",
+        "lcm_recall",
         "read_file",
         "read_terminal",
         "read_window_below",
