@@ -1375,6 +1375,16 @@ class PlanModePlugin:
             or os.path.realpath(plan_path) != expected
         ):
             raise ValueError("the .hermes plan path contains a symlink")
+        probe = os.path.join(expected, f".plan-mode-write-probe-{secrets.token_hex(8)}.tmp")
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(probe, flags, 0o600)
+        try:
+            os.close(fd)
+        finally:
+            try:
+                os.unlink(probe)
+            except OSError:
+                pass
         return expected
 
     def _fallback_hermes_home(self) -> str | None:
@@ -3825,6 +3835,16 @@ class PlanModePlugin:
         if not isinstance(plans_dir, str) or not plans_dir:
             # Not _fixed_plans_dir: listing must not create the directory.
             plans_dir = os.path.join(os.path.realpath(self._session_cwd()), ".hermes", "plans")
+            if not os.path.lexists(plans_dir):
+                fallback_hermes = self._fallback_hermes_home()
+                if fallback_hermes:
+                    fallback_plans = os.path.join(
+                        os.path.realpath(os.path.dirname(fallback_hermes)),
+                        os.path.basename(fallback_hermes),
+                        "plans",
+                    )
+                    if os.path.isdir(fallback_plans) and _plans_dir_is_still_safe(fallback_plans):
+                        plans_dir = fallback_plans
         return plans_dir
 
     def _plan_list(self, state: dict[str, Any], *, as_data: bool = False) -> str | dict:

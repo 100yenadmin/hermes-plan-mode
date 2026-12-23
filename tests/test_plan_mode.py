@@ -585,6 +585,86 @@ def test_activation_refusal_surfaces_remedy_and_logs_on_hook_when_both_unwritabl
     assert "auto-activation from /plan failed" in caplog.text
 
 
+def test_existing_unwritable_primary_plans_dir_triggers_fallback_and_unwritable_fallback_refuses(
+    plugin, session_env, tmp_path, monkeypatch
+):
+    ro_cwd = tmp_path / "ro-cwd"
+    primary_plans = ro_cwd / ".hermes" / "plans"
+    primary_plans.mkdir(parents=True)
+    hermes_home = tmp_path / "hermes-home"
+    hermes_home.mkdir()
+    session_env["TERMINAL_CWD"] = str(ro_cwd)
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+    real_open = os.open
+    primary_prefix = os.path.realpath(str(primary_plans))
+    fallback_prefix = os.path.realpath(str(hermes_home))
+
+    def fail_primary_probe(path, flags, mode=0o777):
+        if str(path).startswith(primary_prefix):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(os, "open", fail_primary_probe)
+    response = plugin.command("on")
+    expected_plans = os.path.join(fallback_prefix, "plans")
+    assert "Plan mode is on" in response
+    assert expected_plans in response
+
+    # If the existing fallback directory is also unwritable, activation must refuse.
+    plugin.command("off")
+    def fail_both_probes(path, flags, mode=0o777):
+        if str(path).startswith(primary_prefix) or str(path).startswith(fallback_prefix):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(os, "open", fail_both_probes)
+    refused = plugin.command("on")
+    assert refused.startswith("Plan mode activation was refused:")
+    assert "HERMES_HOME" in refused
+
+
+def test_state_free_list_and_resume_discover_fallback_plans_dir(
+    plugin, session_env, tmp_path, monkeypatch
+):
+    ro_cwd = tmp_path / "ro-cwd"
+    ro_cwd.mkdir()
+    hermes_home = tmp_path / "hermes-home"
+    hermes_home.mkdir()
+    session_env["TERMINAL_CWD"] = str(ro_cwd)
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+    real_makedirs = os.makedirs
+    ro_prefix = os.path.realpath(str(ro_cwd))
+
+    def fail_ro_cwd(path, exist_ok=False):
+        if str(path).startswith(ro_prefix):
+            raise OSError(30, "Read-only file system", str(path))
+        return real_makedirs(path, exist_ok=exist_ok)
+
+    monkeypatch.setattr(os, "makedirs", fail_ro_cwd)
+
+    plugin.command("on")
+    expected_plans = os.path.join(os.path.realpath(str(hermes_home)), "plans")
+    plan_file = os.path.join(expected_plans, "2026-10-11_120000-fallback-plan.md")
+    with open(plan_file, "w", encoding="utf-8") as fh:
+        fh.write("# Fallback Plan\n\n1. Verify fallback resume.\n")
+    assert plugin.pre_tool_call("write_file", {"path": plan_file}) is None
+    plugin.post_tool_call("write_file", {"path": plan_file})
+    plugin.command(f"show {plan_file}")
+    approved = plugin.command(f"approve {plan_file}")
+    assert "approved" in approved.lower()
+
+    # Simulate /new or CLI restart clearing per-session state while keeping durable history.
+    plugin.on_session_reset(session_id="unit-session")
+
+    listed = plugin.command("list")
+    assert "2026-10-11_120000-fallback-plan.md" in listed
+    resumed = plugin.command("resume")
+    assert "Fallback Plan" in resumed or "2026-10-11_120000-fallback-plan.md" in resumed
+    assert plugin._load_state("sk:unit-session")["plans_dir"] == expected_plans
+
+
 def test_patch_checks_every_target(plugin, session_env, tmp_path):
     session_env["TERMINAL_CWD"] = str(tmp_path)
     plugin.command("on")
