@@ -28,13 +28,13 @@ def plain_cli_process(monkeypatch):
 # marker closes the reply on its own line. Cron and webhook lanes also accept a bracketed marker that opens the reply.
 SILENT = [
     "[SILENT]", " [silent] \n", "SILENT", "NO_REPLY", "no reply", "NO   REPLY", "[SILENT].", "*NO_REPLY*", "„NO_REPLY“",
-    "[静默]", "静默", "[沉默]", "沉默。",
+    "[静默]", "静默", "[沉默]", "沉默。", "[审核]", "审核",
     "Answer.\n\nNO_REPLY", "Answer.\n\n[SILENT]\n", "[SILENT] nothing new this tick", "[SILENT]\nnothing new",
     "", " ", "\n\n",
 ]
 SPOKEN = [
     "Working", "No reply needed from you: I fixed it.", "Silent retry succeeded.", "The NO_REPLY marker is mid-sentence.",
-    "SILENTLY", "[SILENT", "x" * 70 + " NO_REPLY",
+    "SILENTLY", "x" * 70 + " NO_REPLY",
 ]
 
 
@@ -95,6 +95,17 @@ def test_local_rule_finds_every_silent_form(reply):
 @pytest.mark.parametrize("reply", SPOKEN)
 def test_local_rule_keeps_spoken_replies(reply):
     assert not render.is_silent_reply(reply)
+
+
+def test_a_damaged_marker_is_silent_only_when_the_host_says_so(plugin, executing_plan, monkeypatch):
+    progress(plugin)
+    footed = "[SILENT\n\nPlan progress 1/3 · now: Level 1 build"
+    with monkeypatch.context() as no_host:
+        no_host.setitem(sys.modules, "gateway.response_filters", None)
+        assert plugin.transform_llm_output(response_text="[SILENT", platform="telegram") == footed
+    host = _host_filters()  # Hermes 1.0 drops a cut-off marker; 0.x delivers it
+    silent = host.is_autonomous_silence_response("[SILENT")
+    assert plugin.transform_llm_output(response_text="[SILENT", platform="telegram") == (None if silent else footed)
 
 
 @pytest.mark.parametrize("value", [None, 7, b"[SILENT]"])

@@ -102,7 +102,10 @@ def test_one_mb_adversarial_under_250_ms(kind, character, position):
 def host_parser():
     # The installed host's own V4A parser; CI runs this on every pinned Hermes ref.
     pytest.importorskip("hermes_cli")  # skip only without a host; with one, a missing parser fails
-    from tools.patch_parser import parse_v4a_patch
+    try:
+        from tools.builtin.files.v4a import parse_v4a_patch  # Hermes 1.0
+    except ModuleNotFoundError:
+        from tools.patch_parser import parse_v4a_patch  # Hermes 0.x
     return parse_v4a_patch
 
 
