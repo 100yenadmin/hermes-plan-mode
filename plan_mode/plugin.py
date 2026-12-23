@@ -2389,9 +2389,9 @@ class PlanModePlugin:
                 elif not ("clarify" in names or _reply_displays_interim(platform)):
                     text = ""  # interim off and not clarify: Hermes drops this prose, even when the API call streamed
                 else:
-                    text = "\n\n".join(part for part in (commentary, text) if part)
+                    text = "\x00".join(part for part in (commentary, text) if part)
             else:
-                text = "\n\n".join(part for part in (commentary, text) if part)
+                text = "\x00".join(part for part in (commentary, text) if part)
             if text:
                 with suppress(Exception):  # unit-test hosts without Hermes; real hosts provide the stripper
                     from agent.agent_runtime_helpers import strip_think_blocks
@@ -2926,17 +2926,18 @@ class PlanModePlugin:
                             or not isinstance(choices, list) or not all(isinstance(item, str) for item in choices)
                             or [item.strip() for item in choices] != clarify["choices"]):
                         return blocked
-                    if not submission.get("shown_in_full") and not self._plan_shown_in_reply(state, submission):
-                        if not submission.get("shown_guard_blocked"):
-                            # Block the first approval attempt of this plan revision; the next one goes through,
-                            # so an exact-match miss costs one repeated plan instead of a stuck approval.
-                            submission["shown_guard_blocked"] = submission.get("revision")
-                            self._save_state(state_key, state)
-                            return {"action": "block", "message":
-                                    f"The approval card for plan rev {submission.get('revision')} was blocked: the plan "
-                                    "text has not been shown in a visible chat message. Send ONE assistant message "
-                                    "containing the complete plan file verbatim (no summary, no truncation), then call "
-                                    "clarify again with exactly the same question and choices."}
+                    if (not submission.get("shown_in_full")
+                            and not self._plan_shown_in_reply(state, submission)
+                            and not submission.get("shown_guard_blocked")):
+                        # Block the first approval attempt of this plan revision; the next one goes through,
+                        # so an exact-match miss costs one repeated plan instead of a stuck approval.
+                        submission["shown_guard_blocked"] = submission.get("revision")
+                        self._save_state(state_key, state)
+                        return {"action": "block", "message":
+                                f"The approval card for plan rev {submission.get('revision')} was blocked: the plan "
+                                "text has not been shown in a visible chat message. Send ONE assistant message "
+                                "containing the complete plan file verbatim (no summary, no truncation), then call "
+                                "clarify again with exactly the same question and choices."}
                     call_id = str(kwargs.get("tool_call_id") or "")
                     card = submission.get("card") and "approval_card" in self._levers()
                     live = clarify.get("tool_call_id")

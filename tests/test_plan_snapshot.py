@@ -296,7 +296,8 @@ def test_snapshot_name_accepts_surrogateescaped_filesystem_bytes():
 def test_changed_approval_is_idle_only(make_plugin, session_env, levers, explicit):
     plugin, path = prepared(make_plugin, session_env, levers)
     if levers:
-        plugin.post_api_request(assistant_message={"content": path.read_text(), "tool_calls": []}, session_id="s")
+        plugin.post_api_request(assistant_message={"content": path.read_text(encoding="utf-8"), "tool_calls": []},
+                                session_id="s")
     path.write_text("# Changed")
     plugin.command("show")
     if levers:

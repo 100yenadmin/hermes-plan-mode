@@ -168,7 +168,7 @@ def test_missing_plan_file_is_left_to_the_stale_check(submitted):
 def test_unshown_changed_plan_is_blocked_once_then_stale(submitted, change):
     plugin, path, card = submitted
     if change == "edit":
-        path.write_text(PLAN.replace("pytest", "pytest -x"), encoding="utf-8")
+        path.write_bytes(PLAN.replace("pytest", "pytest -x").encode("utf-8"))
     else:
         path.unlink()
     assert "not been shown" in clarify(plugin, card)["message"]
@@ -181,11 +181,11 @@ def test_unshown_changed_plan_is_blocked_once_then_stale(submitted, change):
 def test_restored_and_shown_plan_can_be_approved(submitted, change):
     plugin, path, card = submitted
     if change == "edit":
-        path.write_text(PLAN.replace("pytest", "pytest -x"), encoding="utf-8")
+        path.write_bytes(PLAN.replace("pytest", "pytest -x").encode("utf-8"))
     else:
         path.unlink()
     assert clarify(plugin, card)["action"] == "block"
-    path.write_text(PLAN, encoding="utf-8")
+    path.write_bytes(PLAN.encode("utf-8"))
     visible(plugin, PLAN)
     assert clarify(plugin, card) is None
     approve(plugin, card)
@@ -286,7 +286,7 @@ def test_plan_shown_before_submit_survives_restart(make_plugin, session_env, tmp
 def test_plan_changed_after_submit_is_refused_on_answer(make_plugin, session_env, tmp_path,
                                                         monkeypatch):
     plugin, path, card = shown_before_submit(make_plugin, session_env, tmp_path, monkeypatch)
-    path.write_text(PLAN.replace("pytest", "pytest -x"), encoding="utf-8")
+    path.write_bytes(PLAN.replace("pytest", "pytest -x").encode("utf-8"))
     assert clarify(plugin, card) is None  # the reply guard defers to the stale-digest check
     approve(plugin, card)
     assert submission_state(plugin).get("status") == "stale"
@@ -307,7 +307,8 @@ def test_shown_in_full_skips_the_reply_check(make_plugin, session_env, tmp_path,
 def test_second_clarify_after_block_passes(submitted):
     plugin, _, card = submitted
     blocked = clarify(plugin, card, call_id="ask-1")
-    assert blocked and blocked["action"] == "block"
+    assert blocked
+    assert blocked["action"] == "block"
     assert submission_state(plugin).get("shown_guard_blocked") == submission_state(plugin).get("revision")
     assert clarify(plugin, card, call_id="ask-2") is None
 
@@ -315,13 +316,14 @@ def test_second_clarify_after_block_passes(submitted):
 def test_new_revision_is_checked_again(submitted):
     plugin, path, card = submitted
     assert clarify(plugin, card, call_id="ask-1")["action"] == "block"
-    path.write_text(PLAN.replace("pytest", "pytest -x"), encoding="utf-8")
+    path.write_bytes(PLAN.replace("pytest", "pytest -x").encode("utf-8"))
     assert plugin.pre_tool_call("plan_mode", {"action": "submit", "path": str(path)}, **IDS) is None
     second = json.loads(plugin.tool({"action": "submit"}))
     assert plugin._load_state("sk:unit-session")["revision"] == 2
     assert not submission_state(plugin).get("shown_guard_blocked")
     blocked = clarify(plugin, second, call_id="ask-2")
-    assert blocked and blocked["action"] == "block"
+    assert blocked
+    assert blocked["action"] == "block"
     assert clarify(plugin, second, call_id="ask-3") is None
 
 
@@ -344,12 +346,28 @@ def test_hidden_codex_commentary_does_not_count(submitted, commentary_config):
 
 def test_split_commentary_messages_do_not_count(submitted, commentary_config):
     plugin, _, card = submitted
+    assert commentary_config["display"]["show_commentary"] is True
     half = len(PLAN) // 2
     items = [{"type": "message", "role": "assistant", "phase": "commentary",
               "content": [{"type": "output_text", "text": part}]}
              for part in (PLAN[:half], PLAN[half:])]
     plugin.post_api_request(
         assistant_message=SimpleNamespace(content="", codex_message_items=items, tool_calls=[]),
+        platform="telegram", provider="openai-codex", session_id="s")
+    blocked = clarify(plugin, card)
+    assert blocked
+    assert blocked["action"] == "block"
+    assert "not been shown" in blocked["message"]
+
+
+def test_plan_split_between_commentary_and_final_content_does_not_count(submitted, commentary_config):
+    plugin, _, card = submitted
+    assert commentary_config["display"]["show_commentary"] is True
+    half = len(PLAN) // 2
+    items = [{"type": "message", "role": "assistant", "phase": "commentary",
+              "content": [{"type": "output_text", "text": PLAN[:half]}]}]
+    plugin.post_api_request(
+        assistant_message=SimpleNamespace(content=PLAN[half:], codex_message_items=items, tool_calls=[]),
         platform="telegram", provider="openai-codex", session_id="s")
     blocked = clarify(plugin, card)
     assert blocked
