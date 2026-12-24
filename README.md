@@ -741,8 +741,9 @@ Claude Code (Opus 5.5, a different model) is shown for context only:
   90 by default from Hermes 0.23.1, an hour before that. An expired card approves nothing: the plan keeps waiting, and
   `/planmode approve` still approves it. When a planning question expires, the agent is told to take its recommended
   choice and list it in the plan as an assumption, so check the assumptions before you approve. For more time, run
-  `hermes config set agent.clarify_timeout 600` (10 minutes; `0` waits without a limit). It applies to every question
-  Hermes asks, not only to plan mode, and the turn stays open while it waits.
+  `hermes config set agent.clarify_timeout 600` (10 minutes; `0` waits without a limit). An older `clarify.timeout` in
+  your `config.yaml` wins over it, so remove that one. The wait applies to every question Hermes asks, not only to plan
+  mode, and the turn stays open while it waits.
 - **Gateway `/approve` is not plan-specific.** Plain `/approve` resolves the oldest pending prompt, and `/approve all`
   approves everything pending, plans and commands alike.
 - **Deny reasons exist only on gateway text `/deny <reason>`.** Buttons, the CLI panel and the TUI/Desktop card deny
