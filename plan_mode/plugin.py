@@ -1379,7 +1379,10 @@ class PlanModePlugin:
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(probe, flags, 0o600)
         try:
-            os.close(fd)
+            try:
+                os.write(fd, b"x")
+            finally:
+                os.close(fd)
         finally:
             try:
                 os.unlink(probe)
