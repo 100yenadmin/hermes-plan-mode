@@ -12,6 +12,8 @@
   and says "Plan mode is NOT on, because …" with what to do about it. `/planmode on` says the same. Hermes before 0.23
   can't stop the turn; there the notice follows the reply, except with `footer: off` or a silent reply.
 - **`/plan` with a picture attached locks too.**
+- **`/planmode` commands no longer crash** when Hermes can't read or save their state (a full disk, no write permission) or
+  when the folder Hermes was started in is gone. They say what went wrong and whether plan mode is on.
 
 ## 1.9.0 - 2026-12-24
 

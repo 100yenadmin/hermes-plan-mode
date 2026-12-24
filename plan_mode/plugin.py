@@ -306,6 +306,7 @@ def _line_runs_git_commit(line: str, depth: int) -> bool:
 
 
 _NOT_ON = "Plan mode is NOT on, because "
+_NO_FOLDER = "Can't look for plans: the folder Hermes was started in no longer exists. Start Hermes in an existing folder, then try again."
 _NOT_ON_STOPPED = "I stopped here: nothing was planned or changed. To get a plan without the lock, ask for one without /plan."
 _NOT_ON_IGNORED = "Nothing was locked while I wrote this reply."
 
@@ -1644,9 +1645,28 @@ class PlanModePlugin:
     def command(self, raw_args: str) -> str:
         raw = str(raw_args or "").strip()
         action, _, remainder = raw.partition(" ")
-        result = self._run_command(action.lower() or "status", remainder.strip(), deliver_task=True)
+        action = action.lower() or "status"
+        try:
+            result = self._run_command(action, remainder.strip(), deliver_task=True)
+        except (OSError, RuntimeError, ValueError) as exc:  # what Hermes' state store raises: disk full, unreadable, over quota
+            result = self._command_failed(action, exc)
         # Slash commands print text: a typed `/planmode inspect` gets its fields as JSON, not a Python repr.
         return json.dumps(result, indent=2, ensure_ascii=False) if isinstance(result, dict) else result
+
+    def _command_failed(self, action: str, exc: Exception) -> str:
+        """A command that could not read or save: say so, and say whether the lock is on as read back, never as assumed."""
+        reason = f"its state could not be read or saved ({getattr(exc, 'strerror', None) or type(exc).__name__})."
+        advice = " Check that the disk is not full and that Hermes can write to its own folder, then try again."
+        try:
+            identity, _ = self._identity_or_reply()
+            with self._lock:
+                on = bool(self._command_state(identity.key, identity.surface)[1].get("active"))
+        except Exception:
+            return (f"/planmode {action} did not finish: {reason} I can't tell whether plan mode is on; if it is, its tool "
+                    f"checks still block.{advice}")
+        if action == "on" and not on:
+            return _NOT_ON + reason + advice
+        return f"/planmode {action} did not finish: {reason} Plan mode is {'still ' if action == 'off' and on else ''}{'on' if on else 'off'}.{advice}"
 
     def _run_command(self, action: str, remainder: str, entered_by: str = "user",
                      deliver_task: bool = False) -> str | dict:
@@ -2067,7 +2087,10 @@ class PlanModePlugin:
                     or (identity.key and identity.key.startswith("sk:") and surface in {"tui", "desktop", "dashboard"}))
 
     def _find_resume(self, state: dict, name: str) -> tuple[dict | None, str]:
-        plans_dir = self._listed_plans_dir(state)
+        try:
+            plans_dir = self._listed_plans_dir(state)
+        except OSError:
+            return None, _NO_FOLDER
         if not _plans_dir_is_still_safe(plans_dir):
             return None, f"No approved plan to resume in {plans_dir}. /planmode list shows the plans here."
         return resume.find(self.ctx.state, plans_dir, name, _path_is_inside)
@@ -3782,7 +3805,10 @@ class PlanModePlugin:
         return plans_dir
 
     def _plan_list(self, state: dict[str, Any], *, as_data: bool = False) -> str | dict:
-        plans_dir = self._listed_plans_dir(state)
+        try:
+            plans_dir = self._listed_plans_dir(state)
+        except OSError:
+            return {"plans_dir": None, "plans": [], "error": _NO_FOLDER} if as_data else _NO_FOLDER
         if os.path.lexists(plans_dir) and not _plans_dir_is_still_safe(plans_dir):
             return ({"plans_dir": plans_dir, "plans": [], "error": "the .hermes plan path contains a symlink"} if as_data
                     else f"Plan listing was refused: `{plans_dir}` contains a symlink.")
