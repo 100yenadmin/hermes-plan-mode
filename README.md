@@ -883,8 +883,8 @@ Claude Code (Opus 5.5, a different model) is shown for context only:
   are missing, submit asks through `clarify`, with typed `/planmode approve` as the fallback if clarify is unavailable. The system-prompt hint is skipped where the host
   has no prompt-section API, and typed approval skips `inject_message` where the host has none.
 - Tested in CI against Hermes `v2026.9.14`, `v2026.9.21`, `v2026.9.24` (Python 3.11), `v0.21.6`, `v0.22.7`,
-  `v0.23.0`, `v0.23.3`, `v1.0.8` and a pinned `main` (Python 3.14, the version for which 0.21.6 and newer declare their
-  runtime dependencies). From 0.22, CI installs Hermes with `uv sync --locked`, as Hermes' own CI does.
+  `v0.23.0`, `v0.23.3`, `v1.0.8`, `v1.1.0` and a pinned `main` (Python 3.14, the version for which 0.21.6 and newer
+  declare their runtime dependencies). From 0.22, CI installs Hermes with `uv sync --locked`, as Hermes' own CI does.
 
 ## Works with other plugins
 
