@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 import difflib
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -39,6 +40,7 @@ from .render import (
     block_receipt, finish_receipt, is_silent_reply, no_commits, plan_file_stamp, plan_text, planning_note, progress_card, response_footer, todo_progress,
 )
 
+_LOG = logging.getLogger(__name__)
 READ_ONLY_TOOLS = frozenset(
     {
         "browser_get_images",
@@ -306,7 +308,7 @@ def _line_runs_git_commit(line: str, depth: int) -> bool:
 
 
 _NOT_ON = "Plan mode is NOT on, because "
-_NO_FOLDER = "Can't look for plans: the folder Hermes was started in no longer exists. Start Hermes in an existing folder, then try again."
+_NO_FOLDER = "Can't look for plans: the folder Hermes was started in no longer exists or can't be read. Start Hermes in an existing folder, then try again."
 _NOT_ON_STOPPED = "I stopped here: nothing was planned or changed. To get a plan without the lock, ask for one without /plan."
 _NOT_ON_IGNORED = "Nothing was locked while I wrote this reply."
 
@@ -1654,16 +1656,22 @@ class PlanModePlugin:
         return json.dumps(result, indent=2, ensure_ascii=False) if isinstance(result, dict) else result
 
     def _command_failed(self, action: str, exc: Exception) -> str:
-        """A command that could not read or save: say so, and say whether the lock is on as read back, never as assumed."""
-        reason = f"its state could not be read or saved ({getattr(exc, 'strerror', None) or type(exc).__name__})."
+        """A command that could not read or save: say so, and say whether the lock is on as the tool checks see it."""
+        _LOG.warning("plan-mode: /planmode %s failed", action, exc_info=exc)
+        cause = next((e.strerror for e in (exc, exc.__cause__) if isinstance(e, OSError) and e.strerror), type(exc).__name__)
+        reason = f"its state could not be read or saved ({cause})."
         advice = " Check that the disk is not full and that Hermes can write to its own folder, then try again."
         try:
             identity, _ = self._identity_or_reply()
             with self._lock:
-                on = bool(self._command_state(identity.key, identity.surface)[1].get("active"))
+                self._prune_dead_cli_states()  # every tool check starts with this: if it fails, all tools are blocked
+                _, state, unresolved = self._command_state(identity.key, identity.surface)
+                if unresolved:
+                    raise RuntimeError("another tab may own the lock")
+                on = bool(state.get("active") or self._state_for_hook(identity)[1].get("active"))
         except Exception:
-            return (f"/planmode {action} did not finish: {reason} I can't tell whether plan mode is on; if it is, its tool "
-                    f"checks still block.{advice}")
+            return (f"/planmode {action} did not finish: {reason} I can't tell whether plan mode is on. Tools may stay blocked "
+                    f"until this is solved.{advice}")
         if action == "on" and not on:
             return _NOT_ON + reason + advice
         return f"/planmode {action} did not finish: {reason} Plan mode is {'still ' if action == 'off' and on else ''}{'on' if on else 'off'}.{advice}"
@@ -1853,9 +1861,12 @@ class PlanModePlugin:
             if action in {"show", "edit"}:
                 files = self._plan_files(state)
                 submission = state.get("submission") or {}
-                path = (os.path.realpath(remainder if os.path.isabs(remainder) else
-                        os.path.join(str(state.get("plans_dir") or ""), remainder))
-                        if remainder else submission.get("path") or (files[-1] if files else ""))
+                try:
+                    path = (os.path.realpath(remainder if os.path.isabs(remainder) else
+                            os.path.join(str(state.get("plans_dir") or ""), remainder))
+                            if remainder else submission.get("path") or (files[-1] if files else ""))
+                except (OSError, ValueError):  # a deleted working folder, or no valid file name: refused below
+                    path = remainder
                 if action == "show":
                     state.pop("review", None)
                     self._save_command_state(identity.key, command_storage_key, state)

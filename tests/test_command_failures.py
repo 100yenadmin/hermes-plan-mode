@@ -1,6 +1,8 @@
 """A /planmode command that can't read or save says so in words; it never ends in an unhandled error."""
 
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -77,7 +79,38 @@ def test_a_state_file_that_cannot_be_read_never_says_off(plugin, session_env, tm
     for action in ("on", "off", "status"):
         reply = plugin.command(action)
         assert "can't tell whether plan mode is on" in reply and "/private/folder" not in reply
+        assert "RuntimeError" in reply
     assert plugin.pre_tool_call("terminal", {"command": "ls"})["action"] == "block"
+
+
+def test_the_real_cause_is_named_and_logged(plugin, session_env, tmp_path, monkeypatch, caplog):
+    session_env["TERMINAL_CWD"] = str(tmp_path)
+
+    def unreadable(*args, **kwargs):
+        raise RuntimeError("Cannot parse plugin state") from PermissionError(13, "Permission denied")
+    monkeypatch.setattr(plugin.ctx.state, "get", unreadable)
+    assert "(Permission denied)" in plugin.command("status")
+    assert "/planmode status failed" in caplog.text and "Cannot parse plugin state" in caplog.text
+
+
+def test_a_leftover_of_a_killed_cli_never_reads_as_off(plugin, session_env, tmp_path, monkeypatch):
+    """Tool checks first clear plans of dead CLI processes. When that can't be saved, they block every tool."""
+    session_env["TERMINAL_CWD"] = str(tmp_path)
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait()
+    plugin._save_state(f"cli:{child.pid}", {"active": True, "activation_id": "x", "cli_pid": child.pid, "owner_pid": child.pid})
+    monkeypatch.setattr(plugin.ctx.state, "set", _full)
+    monkeypatch.setattr(plugin.ctx.state, "delete", _full, raising=False)
+    assert plugin.pre_tool_call("read_file", {"path": "x"})["action"] == "block"
+    for action in ("on", "off"):
+        reply = plugin.command(action)
+        assert "did not finish" in reply and "can't tell" in reply and "Tools may stay blocked" in reply
+
+
+@pytest.mark.parametrize("name", ["foo.md", "a\0b"])
+@pytest.mark.parametrize("action", ["show", "edit"])
+def test_a_file_name_is_not_blamed_on_the_disk(plugin, gone, action, name):
+    assert "was not written by this session" in plugin.command(f"{action} {name}")
 
 
 def test_status_still_says_on_after_the_folder_is_deleted(plugin, session_env, tmp_path, monkeypatch):
