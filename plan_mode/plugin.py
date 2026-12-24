@@ -67,6 +67,7 @@ READ_ONLY_TOOLS = frozenset(
         "web_search",
     }
 )
+LCM_LOOKUPS = frozenset(name for name in READ_ONLY_TOOLS if name.startswith("lcm_"))
 PLAN_WRITERS = frozenset({"write_file", "patch"})
 PLAN_MODE_TOOL = "plan_mode"
 VOICE_REPLY_TOOL = "text_to_speech"
@@ -2748,6 +2749,11 @@ class PlanModePlugin:
         footer = self._config("footer", "auto")
         return footer is False or str(footer).strip().lower() == "off"
 
+    def _lcm_lookups(self) -> bool:
+        # YAML 1.1 reads a bare `off`/`no` as False. A set value that isn't clearly "on" blocks: it was meant to change something.
+        value = self._config("lcm_lookups", True)
+        return value is True or str(value).strip().lower() in {"true", "on", "yes", "1"}
+
     def _extra_allowed_entries(self) -> list[str]:
         value = self._config("extra_allowed_tools", [])
         if not isinstance(value, list):
@@ -3074,6 +3080,9 @@ class PlanModePlugin:
                     or name == PLAN_MODE_TOOL
                     or name in self._extra_allowed_tools()
                 ):
+                    if name in LCM_LOOKUPS and not self._lcm_lookups() and name not in self._extra_allowed_tools():
+                        return _block_message(name, "LCM's memory look-ups are turned off while planning (setting "
+                                                    "lcm_lookups). Plan without them, or ask the user.")
                     return None
                 if name == VOICE_REPLY_TOOL:
                     if isinstance(args, dict):

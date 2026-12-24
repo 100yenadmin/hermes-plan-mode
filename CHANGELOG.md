@@ -12,6 +12,8 @@
   and says "Plan mode is NOT on, because …" with what to do about it. `/planmode on` says the same. Hermes before 0.23
   can't stop the turn; there the notice follows the reply, except with `footer: off` or a silent reply.
 - **`/plan` with a picture attached locks too.**
+- **New setting `lcm_lookups`** (#133). Off blocks LCM's four memory look-ups while planning; on, the default, changes
+  nothing. A look-up you list in `extra_allowed_tools` stays allowed.
 
 ## 1.9.0 - 2026-12-24
 
