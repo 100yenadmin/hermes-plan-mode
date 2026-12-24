@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.10.0 - 2026-12-25
 
 - **You see the plan before the approval card** (#124). Some models' longer messages between two tool calls never reach
   the chat, so the card could open for a plan you had not seen. Now plan mode sends the submitted plan to the chat itself
@@ -12,8 +12,7 @@
   and says "Plan mode is NOT on, because …" with what to do about it. `/planmode on` says the same. Hermes before 0.23
   can't stop the turn; there the notice follows the reply, except with `footer: off` or a silent reply.
 - **`/plan` with a picture attached locks too.**
-- **`/planmode` commands no longer crash** when Hermes can't read or save their state (a full disk, no write permission) or
-  when the folder Hermes was started in is gone. They say what went wrong and whether plan mode is on.
+- **Tested on Hermes 1.1.0.** CI now runs the suite on it; no change to the plugin was needed.
 
 ## 1.9.0 - 2026-12-24
 
