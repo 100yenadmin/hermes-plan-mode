@@ -288,7 +288,8 @@ and the planning turn note tells the model to search for `plan_mode` if it is no
 - skills and history: `skills_list`, `session_search`, and `skill_view` while Hermes reports `skills.inline_shell`
   off (the default);
 - memory look-ups of the LCM plugins: `lcm_recall`, `lcm_grep`, `lcm_describe`, `lcm_expand`, unless `lcm_lookups` is
-  off (see [Works with other plugins](#works-with-other-plugins) for what they do besides reading);
+  off and you don't list them in `extra_allowed_tools` (see [Works with other plugins](#works-with-other-plugins) for
+  what they do besides reading);
 - planning and user input: `todo_list`, `clarify`, `plan_mode`;
 - Tool Search: `tool_search` and `tool_describe` (calls made through `tool_call` are checked as the inner tool);
 - media and browser reads: `vision_analyze`, `video_analyze`, `browser_snapshot`, `browser_get_images`,
@@ -920,7 +921,8 @@ Checked on Hermes 0.23.3 (classic CLI) with plan-mode 1.6.0, Promise Keeper 0.1.
   - **What can be downloaded:** in LCM-X, `lcm_recall` and `lcm_grep` can start a background download of its local embedding
     model (local embeddings are on by default there). Both plugins can fetch their tokenizer data on first use.
 
-  To block these four while planning, set `lcm_lookups: off`. It ends with the plan's approval, and it doesn't change what
+  To block these four while planning, set `lcm_lookups: off` and don't list them in `extra_allowed_tools`: a look-up
+  listed there stays allowed. The block ends with the plan's approval, and it doesn't change what
   LCM does by itself, such as saving messages after a turn. LCM's own settings control the sending and the embedding model
   download, but not the tokenizer download.
 - **HeartBeat** (checked on Hermes 1.0.8 with HeartBeat 0.6.8) wakes the agent for reminders through its `pulse` tool.
