@@ -152,3 +152,15 @@ def test_a_disk_that_fills_up_midway_never_hides_the_lock(plugin, session_env, t
     blocked = (plugin.pre_tool_call("terminal", {"command": "ls"}) or {}).get("action") == "block"
     assert ("Plan mode is on" in reply or "Plan mode is still on" in reply) == blocked, (reply, blocked)
     assert "Plan mode is off" in reply or blocked
+
+
+def test_a_lock_from_before_the_session_had_a_key_is_seen(plugin, session_env, tmp_path, monkeypatch):
+    """The tool checks still enforce a CLI plan from before Hermes gave the session its key; the reply must say so too."""
+    session_env["TERMINAL_CWD"] = str(tmp_path)
+    key = session_env.pop("HERMES_SESSION_KEY")
+    assert "Plan mode is on" in plugin.command("on")
+    session_env["HERMES_SESSION_KEY"] = key
+    monkeypatch.setattr(plugin.ctx.state, "set", _full)
+    reply = plugin.command("on")
+    assert plugin.pre_tool_call("terminal", {"command": "ls"})["action"] == "block"
+    assert "did not finish" in reply and "NOT on" not in reply and "is off" not in reply
