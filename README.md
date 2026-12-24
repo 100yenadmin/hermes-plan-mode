@@ -287,8 +287,8 @@ and the planning turn note tells the model to search for `plan_mode` if it is no
 - web research: `web_search`, `web_extract`;
 - skills and history: `skills_list`, `session_search`, and `skill_view` while Hermes reports `skills.inline_shell`
   off (the default);
-- memory look-ups of the LCM plugins: `lcm_recall`, `lcm_grep`, `lcm_describe`, `lcm_expand` (see
-  [Works with other plugins](#works-with-other-plugins) for what they do besides reading);
+- memory look-ups of the LCM plugins: `lcm_recall`, `lcm_grep`, `lcm_describe`, `lcm_expand`, unless `lcm_lookups` is
+  off (see [Works with other plugins](#works-with-other-plugins) for what they do besides reading);
 - planning and user input: `todo_list`, `clarify`, `plan_mode`;
 - Tool Search: `tool_search` and `tool_describe` (calls made through `tool_call` are checked as the inner tool);
 - media and browser reads: `vision_analyze`, `video_analyze`, `browser_snapshot`, `browser_get_images`,
