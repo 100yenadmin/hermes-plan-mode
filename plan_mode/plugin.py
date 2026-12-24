@@ -1797,6 +1797,12 @@ class PlanModePlugin:
                 except ValueError as exc:
                     return f"{not_on}{exc}. Use a folder without that link, then try again."
                 except OSError as exc:
+                    if not exc.filename and not exc.strerror and str(exc).startswith("cannot create plans directory under "):
+                        return (
+                            f"{not_on}{exc}. "
+                            "Start Hermes in a folder it can write to (or set a writable HERMES_HOME), "
+                            "then try again."
+                        )
                     # No file name: the working folder itself is gone, so it can't be looked up again here.
                     where = exc.filename or ".hermes/plans in the folder Hermes was started in"
                     return (

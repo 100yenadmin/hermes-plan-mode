@@ -12,13 +12,14 @@ TURN = {"turn_id": "t1", "session_id": "s1", "platform": "telegram"}
 
 
 @pytest.fixture
-def read_only(session_env, tmp_path):
+def read_only(session_env, tmp_path, monkeypatch):
     if os.name == "nt" or os.geteuid() == 0:
         pytest.skip("needs a folder this user cannot write to")
     folder = tmp_path / "read-only"
     folder.mkdir()
     folder.chmod(0o555)
     session_env["TERMINAL_CWD"] = str(folder)
+    monkeypatch.setenv("HERMES_HOME", str(folder / ".hermes"))
     yield folder
     folder.chmod(0o755)
 

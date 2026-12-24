@@ -575,6 +575,9 @@ def test_activation_refusal_surfaces_remedy_and_logs_on_hook_when_both_unwritabl
 
     response = plugin.command("on")
     assert "Plan mode is NOT on" in response
+    assert str(ro_cwd / ".hermes" / "plans") in response
+    assert str(ro_home / "plans") in response
+    assert "Read-only file system" in response
     assert "HERMES_HOME" in response
     assert "Plan mode: off" in plugin.command("status")
 
