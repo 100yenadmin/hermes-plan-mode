@@ -93,6 +93,7 @@ def test_the_real_cause_is_named_and_logged(plugin, session_env, tmp_path, monke
     assert "/planmode status failed" in caplog.text and "Cannot parse plugin state" in caplog.text
 
 
+@pytest.mark.skipif(os.name == "nt", reason="on Windows the plugin never checks whether a CLI process is dead")
 def test_a_leftover_of_a_killed_cli_never_reads_as_off(plugin, session_env, tmp_path, monkeypatch):
     """Tool checks first clear plans of dead CLI processes. When that can't be saved, they block every tool."""
     session_env["TERMINAL_CWD"] = str(tmp_path)
