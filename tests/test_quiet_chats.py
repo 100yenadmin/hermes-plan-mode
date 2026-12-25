@@ -61,3 +61,45 @@ def test_a_plan_beside_the_submit_call(host, make_plugin, session_env, platform)
         assert verdict["action"] == "block" and "has not been shown" in verdict["message"]
     else:
         assert verdict is None
+
+
+def beside_the_card(plugin, card, platform, **message):
+    plugin.post_api_request(platform=platform, session_id="s", assistant_message={
+        "tool_calls": [{"function": {"name": "clarify", "arguments": "{}"}}], **message})
+    return plugin.pre_tool_call("clarify", ask_args(card), tool_call_id="ask")
+
+
+@pytest.fixture
+def waiting(host, make_plugin, session_env):
+    def start(platform):
+        session_env["HERMES_SESSION_PLATFORM"] = platform
+        plugin = make_plugin("approval_card")
+        host()
+        path = write_plan(plugin)
+        return plugin, submit(plugin, path), path.read_text(encoding="utf-8")
+    return start
+
+
+def host_shows_question_text():
+    """Hermes' own word on it, read from the code that would send the text."""
+    from pathlib import Path
+    import gateway.run as run
+    return "clarify_context_callback" in (Path(run.__file__).parent / "run_turn_runner.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("platform", TIERS)
+def test_a_plan_beside_the_card(waiting, platform):
+    plugin, card, plan = waiting(platform)
+    verdict = beside_the_card(plugin, card, platform, content=plan)
+    assert (verdict is None) == (platform not in QUIET or host_shows_question_text())
+
+
+@pytest.mark.parametrize("platform", QUIET)
+@pytest.mark.parametrize("content", ["", "Please choose."])
+def test_codex_commentary_beside_the_card(waiting, platform, content):
+    pytest.importorskip("agent.history_commentary", reason="needs the host commentary helpers")
+    plugin, card, plan = waiting(platform)
+    items = [{"type": "message", "role": "assistant", "phase": "commentary", "content": [{"type": "output_text", "text": plan}]}]
+    verdict = beside_the_card(plugin, card, platform, content=content, codex_message_items=items)
+    # Hermes prefers the content, so with a content of its own the commentary is not shown
+    assert (verdict is None) == (not content and host_shows_question_text())
