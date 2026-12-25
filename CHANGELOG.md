@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **New setting `lcm_lookups`** (#133). Off blocks LCM's four memory look-ups while planning; on, the default, changes
+  nothing. A look-up you list in `extra_allowed_tools` stays allowed.
+
 ## 1.10.0 - 2026-12-25
 
 - **You see the plan before the approval card** (#124). Some models' longer messages between two tool calls never reach

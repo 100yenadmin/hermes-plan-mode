@@ -29,3 +29,31 @@ def test_a_tool_action_entry_does_not_narrow_or_widen_a_lookup(make_plugin):
     assert plugin.pre_tool_call("lcm_recall", {"query": "x"}) is None
     assert plugin.pre_tool_call("lcm_doctor", {"action": "status"}) is None
     assert plugin.pre_tool_call("lcm_doctor", {"action": "repair"})["action"] == "block"
+
+
+@pytest.mark.parametrize("value", [False, "off", "false", "no", "0", 0, "", "maybe", []])
+@pytest.mark.parametrize("name", LOOKUPS)
+def test_switched_off_the_lookups_are_blocked_and_the_reason_is_given(make_plugin, name, value):
+    plugin = make_plugin(lcm_lookups=value)
+    plugin.command("on")
+    blocked = plugin.pre_tool_call(name, {"query": "x"})
+    assert blocked["action"] == "block"
+    assert "lcm_lookups" in blocked["message"]
+    assert plugin.pre_tool_call("session_search", {"query": "x"}) is None
+    plugin.command("off")
+    assert plugin.pre_tool_call(name, {"query": "x"}) is None
+
+
+@pytest.mark.parametrize("value", [True, "on", "true", "Yes", 1, None])
+def test_switched_on_or_unset_nothing_changes(make_plugin, value):
+    plugin = make_plugin(lcm_lookups=value)
+    plugin.command("on")
+    assert [plugin.pre_tool_call(name, {"query": "x"}) for name in LOOKUPS] == [None] * 4
+    assert plugin.pre_tool_call("lcm_doctor", {})["action"] == "block"
+
+
+def test_a_lookup_listed_by_the_user_stays_allowed(make_plugin):
+    plugin = make_plugin(lcm_lookups=False, extra_allowed_tools=["lcm_grep", "lcm_recall:read"])
+    plugin.command("on")
+    assert plugin.pre_tool_call("lcm_grep", {"query": "x"}) is None
+    assert plugin.pre_tool_call("lcm_recall", {"query": "x", "action": "read"})["action"] == "block"

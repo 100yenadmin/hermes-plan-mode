@@ -81,6 +81,11 @@ config_schema:
     default: ""
     label: Plan skill
     description: The name of a skill whose plan format to use instead, such as your own planning contract. Empty uses Plan style, as does a blocked skill_view (skills.inline_shell on).
+  lcm_lookups:
+    type: bool
+    default: true
+    label: LCM memory look-ups
+    description: "Let the agent search LCM's memory of your chats while planning (lcm_recall, lcm_grep, lcm_describe, lcm_expand). Off blocks these four until the plan is approved, except those you list under Extra read-only tools."
   extra_allowed_tools:
     type: list
     default: []
