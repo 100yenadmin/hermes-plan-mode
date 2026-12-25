@@ -1,9 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.11.0 - 2026-12-26
 
+- **You see the plan before the card on quiet chats too** (#144). Mattermost, Signal, WhatsApp Cloud, BlueBubbles, SMS and
+  email don't show what the agent writes between two tool calls, unless you turn that on. Plan mode counted such a plan as
+  seen, so 1.10.0 did not send it there and the card could open without it. Known limits: #145.
 - **New setting `lcm_lookups`** (#133). Off blocks LCM's four memory look-ups while planning; on, the default, changes
   nothing. A look-up you list in `extra_allowed_tools` stays allowed.
+- **`/planmode` commands no longer crash** (#141) when Hermes can't read or save their state (a full disk, no write
+  permission) or when the folder Hermes was started in is gone. They say what went wrong and whether plan mode is on.
+- **The README explains how long cards and questions wait** (#121): 90 seconds from Hermes 0.23.1, and the Hermes setting
+  for more time.
 
 ## 1.10.0 - 2026-12-25
 
