@@ -562,6 +562,10 @@ def _path_is_inside(target: str, plans_dir: str) -> bool:
         return False
 
 
+class _PlansDirFallbackError(OSError):
+    """Raised when both the workspace and HERMES_HOME fallback plans directories fail."""
+
+
 def _plans_dir_is_still_safe(plans_dir: str) -> bool:
     """Revalidate the fixed plan root immediately before a writer is allowed."""
     if not isinstance(plans_dir, str) or not os.path.isabs(plans_dir):
@@ -1372,21 +1376,103 @@ class PlanModePlugin:
             raw = os.getcwd()
         return os.path.realpath(raw)
 
+    @staticmethod
+    def _ensure_safe_plans_dir(hermes_path: str, *, subdir: str | None = None) -> str:
+        parent = os.path.dirname(hermes_path)
+        name = os.path.basename(hermes_path)
+        canonical_hermes = os.path.join(os.path.realpath(parent), name)
+        plan_path = os.path.join(canonical_hermes, "plans")
+        target_path = os.path.join(plan_path, subdir) if subdir else plan_path
+        for candidate in (canonical_hermes, plan_path, *( (target_path,) if subdir else () )):
+            if os.path.islink(candidate):
+                raise ValueError(f"the .hermes plan path contains a symlink ({candidate})")
+        os.makedirs(target_path, exist_ok=True)
+        expected = os.path.join(os.path.realpath(canonical_hermes), "plans")
+        if subdir:
+            expected = os.path.join(expected, subdir)
+        if (
+            os.path.islink(canonical_hermes)
+            or os.path.islink(plan_path)
+            or (subdir and os.path.islink(target_path))
+            or os.path.realpath(target_path) != expected
+        ):
+            raise ValueError(f"the .hermes plan path contains a symlink ({target_path})")
+        probe = os.path.join(expected, f".plan-mode-write-probe-{secrets.token_hex(8)}.tmp")
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(probe, flags, 0o600)
+        try:
+            try:
+                os.write(fd, b"x")
+            finally:
+                os.close(fd)
+        finally:
+            try:
+                os.unlink(probe)
+            except OSError:
+                pass
+        return expected
+
+    def _fallback_hermes_home(self) -> str | None:
+        manager_home = getattr(getattr(self.ctx, "_manager", None), "home_path", None)
+        raw = str(manager_home).strip() if manager_home is not None else ""
+        if not raw:
+            raw = os.environ.get("HERMES_HOME", "").strip()
+        if not raw:
+            home = os.path.expanduser("~")
+            if home and home != "~":
+                raw = os.path.join(home, ".hermes")
+        if not raw:
+            return None
+        return os.path.abspath(os.path.expanduser(raw))
+
+    @staticmethod
+    def _fallback_project_subdir(base: str) -> str:
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(base)).strip("-.")[:40] or "root"
+        return f"{name}-{hashlib.sha256(base.encode('utf-8')).hexdigest()[:12]}"
+
+    def _fallback_plans_dir(self, base: str) -> str | None:
+        home = self._fallback_hermes_home()
+        if not home:
+            return None
+        root = os.path.join(os.path.realpath(os.path.dirname(home)), os.path.basename(home), "plans")
+        return os.path.join(root, self._fallback_project_subdir(base))
+
     def _fixed_plans_dir(self) -> str:
         base = self._session_cwd()
-        hermes_path = os.path.join(base, ".hermes")
-        plan_path = os.path.join(hermes_path, "plans")
-        if os.path.islink(hermes_path) or os.path.islink(plan_path):
-            raise ValueError("the .hermes plan path contains a symlink")
-        os.makedirs(plan_path, exist_ok=True)
-        expected = os.path.join(os.path.realpath(base), ".hermes", "plans")
-        if (
-            os.path.islink(hermes_path)
-            or os.path.islink(plan_path)
-            or os.path.realpath(plan_path) != expected
-        ):
-            raise ValueError("the .hermes plan path contains a symlink")
-        return expected
+        primary_hermes = os.path.join(base, ".hermes")
+        try:
+            return self._ensure_safe_plans_dir(primary_hermes)
+        except OSError as primary_exc:
+            fallback_hermes = self._fallback_hermes_home()
+            if not fallback_hermes:
+                raise
+            fallback_canonical = os.path.join(
+                os.path.realpath(os.path.dirname(fallback_hermes)),
+                os.path.basename(fallback_hermes),
+            )
+            if os.path.normpath(fallback_canonical) == os.path.normpath(primary_hermes):
+                raise
+            subdir = self._fallback_project_subdir(base)
+            fallback_target = os.path.join(fallback_hermes, "plans", subdir)
+            try:
+                fallback_plans = self._ensure_safe_plans_dir(fallback_hermes, subdir=subdir)
+            except ValueError as fallback_link_exc:
+                raise ValueError(
+                    f"cannot create plans directory under {os.path.join(primary_hermes, 'plans')} "
+                    f"({primary_exc}), and {fallback_link_exc}"
+                ) from fallback_link_exc
+            except OSError as fallback_exc:
+                raise _PlansDirFallbackError(
+                    f"cannot create plans directory under {os.path.join(primary_hermes, 'plans')} "
+                    f"({primary_exc}) or fallback {fallback_target} ({fallback_exc})"
+                ) from fallback_exc
+            logging.getLogger(__name__).warning(
+                "Plan mode could not create %s (%s); falling back to %s",
+                os.path.join(primary_hermes, "plans"),
+                primary_exc,
+                fallback_plans,
+            )
+            return fallback_plans
 
     @staticmethod
     def _plan_files(state: dict[str, Any]) -> list[str]:
@@ -1776,13 +1862,27 @@ class PlanModePlugin:
                     plans_dir = self._fixed_plans_dir()
                 except ValueError as exc:
                     return f"{not_on}{exc}. Use a folder without that link, then try again."
+                except _PlansDirFallbackError as exc:
+                    return (
+                        f"{not_on}{exc}. "
+                        "Start Hermes in a folder it can write to "
+                        "(for a background service, set its working directory) "
+                        "or set a writable HERMES_HOME, then try again."
+                    )
                 except OSError as exc:
                     # No file name: the working folder itself is gone, so it can't be looked up again here.
                     where = exc.filename or ".hermes/plans in the folder Hermes was started in"
+                    hint = (
+                        "Start Hermes in a folder it can write to "
+                        "(for a background service, set its working directory), then try again."
+                        if not exc.filename
+                        else "Start Hermes in a folder it can write to "
+                        "(for a background service, set its working directory) "
+                        "or set a writable HERMES_HOME, then try again."
+                    )
                     return (
-                        f"{not_on}it can't create its folder for plans, {where} ({exc.strerror or type(exc).__name__}). "
-                        "Start Hermes in a folder it can write to (for a background service, set its working directory), "
-                        "then try again."
+                        f"{not_on}it can't create its folder for plans, {where} "
+                        f"({exc.strerror or type(exc).__name__}). {hint}"
                     )
                 self._forget_submission(state, command_storage_key)
                 preserved = {
@@ -3831,7 +3931,20 @@ class PlanModePlugin:
         plans_dir = state.get("plans_dir")
         if not isinstance(plans_dir, str) or not plans_dir:
             # Not _fixed_plans_dir: listing must not create the directory.
-            plans_dir = os.path.join(os.path.realpath(self._session_cwd()), ".hermes", "plans")
+            base = os.path.realpath(self._session_cwd())
+            plans_dir = os.path.join(base, ".hermes", "plans")
+            primary_writable = (
+                os.access(plans_dir, os.W_OK)
+                if os.path.lexists(plans_dir)
+                else os.access(
+                    os.path.dirname(plans_dir) if os.path.lexists(os.path.dirname(plans_dir)) else base,
+                    os.W_OK,
+                )
+            )
+            if not primary_writable:
+                fallback_plans = self._fallback_plans_dir(base)
+                if fallback_plans and os.path.isdir(fallback_plans) and _plans_dir_is_still_safe(fallback_plans):
+                    plans_dir = fallback_plans
         return plans_dir
 
     def _plan_list(self, state: dict[str, Any], *, as_data: bool = False) -> str | dict:
