@@ -661,6 +661,16 @@ def _config_display_flag(name: str, platform: str = "") -> bool:
         else:
             try:
                 from gateway.display_config import resolve_display_setting
+                if name == "interim_assistant_messages":
+                    # The gateway reads this one without Hermes' built-in defaults: merged in, they would hide the quiet
+                    # default of Signal, SMS and others. Mattermost sends such text only after a per-platform opt-in.
+                    from hermes_cli.config_effective import load_user_config_effective
+                    config = load_user_config_effective()
+                    display = config.get("display")
+                    platforms = display.get("platforms") if isinstance(display, dict) else None
+                    own = platforms.get(key) if isinstance(platforms, dict) else None
+                    if key == "mattermost" and not (isinstance(own, dict) and name in own):
+                        return False
                 value = resolve_display_setting(config, key, name, fallback=True)
             except ImportError:
                 display = config.get("display", {})
