@@ -1631,8 +1631,11 @@ class PlanModePlugin:
                     if self._card_path(storage_key) and _edit_review_available():
                         choices.insert(1, "Approve, review each file edit")
                     summary = submission.get("change_summary", "")
+                    # In a chat the plan is above the card, and Hermes runs /planmode show only after the turn (#139).
+                    surface = derive_session_identity().surface.strip().lower()
+                    hint = "Full plan: /planmode show " if not surface or surface in LOCAL_PLATFORMS else ""
                     question = (f"Approve plan rev {revision} ({os.path.basename(path)})? "
-                                f"{summary + '. ' if summary else ''}Full plan: /planmode show [plan-mode {nonce}]")
+                                f"{summary + '. ' if summary else ''}{hint}[plan-mode {nonce}]")
                 submission["clarify"] = {
                     "nonce": nonce, "question": question, "choices": choices,
                     "tool_call_id": "", "activation_id": state.get("activation_id"),
