@@ -436,11 +436,13 @@ def test_tool_call_prose_counts_with_interim_messages(submitted, monkeypatch):
     assert clarify(plugin, card) is None
 
 
-def test_clarify_call_prose_counts_without_interim(submitted, monkeypatch):
+@pytest.mark.parametrize("host_shows_it", [True, False])
+def test_clarify_call_prose_counts_without_interim_where_the_host_shows_it(submitted, monkeypatch, host_shows_it):
     plugin, _, card = submitted
     monkeypatch.setattr(pm, "_reply_displays_interim", lambda *_, **__: False)
+    monkeypatch.setattr(pm, "_chat_shows_question_text", lambda: host_shows_it)  # Hermes 0.23.2 and later
     tool_message(plugin, PLAN, CLARIFY_CALL)
-    assert clarify(plugin, card) is None
+    assert (clarify(plugin, card) is None) == host_shows_it
 
 
 def test_non_tui_commentary_reply_with_plan_allows_approval(submitted, non_tui_commentary_config):
