@@ -2,9 +2,11 @@
 
 ## 1.11.0 - 2026-12-26
 
-- **You see the plan before the card on quiet chats too** (#144). Mattermost, Signal, WhatsApp Cloud, BlueBubbles, SMS and
+- **Quiet chats: the card no longer opens as if you had seen the plan** (#144). Mattermost, Signal, WhatsApp Cloud, BlueBubbles, SMS and
   email don't show what the agent writes between two tool calls, unless you turn that on. Plan mode counted such a plan as
-  seen, so 1.10.0 did not send it there and the card could open without it. Known limits: #145.
+  seen, so 1.10.0 did not send it there and the card could open without it. On SMS and email plan mode can't send the plan
+  itself: it holds the card back once and asks the agent to show the plan, and the next card says how to read it. Known
+  limits: #145.
 - **New setting `lcm_lookups`** (#133). Off blocks LCM's four memory look-ups while planning; on, the default, changes
   nothing. A look-up you list in `extra_allowed_tools` stays allowed.
 - **`/planmode` commands no longer crash** (#141) when Hermes can't read or save their state (a full disk, no write
