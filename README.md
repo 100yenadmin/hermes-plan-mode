@@ -739,6 +739,14 @@ Claude Code (Opus 5.5, a different model) is shown for context only:
   Command"; gateway cards say Hermes wants to run a command), and it times out after 300 s by default
   (`approvals.timeout`). A timed-out or withdrawn prompt leaves the revision awaiting approval; `/planmode approve`
   still works for it.
+- **The approval card and the agent's questions expire too.** Hermes waits `agent.clarify_timeout` seconds for an answer:
+  90 by default from Hermes 0.23.1, an hour before that. An expired card approves nothing: the plan keeps waiting, and
+  `/planmode approve` still approves it. When a planning question expires, the agent is told to take its recommended
+  choice and list it in the plan as an assumption, so check the assumptions before you approve. For more time on Hermes
+  0.23.1 or newer, run `hermes config set agent.clarify_timeout 600` (10 minutes; `0` waits without a limit). An older
+  `clarify.timeout` in your `config.yaml` wins over it, so remove that one. The wait applies to every question an agent
+  asks with Hermes' `clarify` tool, not only to plan mode, and the turn stays open while it waits. Hermes' own approval
+  prompt has its own limit, `approvals.timeout` (above).
 - **Gateway `/approve` is not plan-specific.** Plain `/approve` resolves the oldest pending prompt, and `/approve all`
   approves everything pending, plans and commands alike.
 - **Deny reasons exist only on gateway text `/deny <reason>`.** Buttons, the CLI panel and the TUI/Desktop card deny
