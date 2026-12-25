@@ -287,8 +287,9 @@ and the planning turn note tells the model to search for `plan_mode` if it is no
 - web research: `web_search`, `web_extract`;
 - skills and history: `skills_list`, `session_search`, and `skill_view` while Hermes reports `skills.inline_shell`
   off (the default);
-- memory look-ups of the LCM plugins: `lcm_recall`, `lcm_grep`, `lcm_describe`, `lcm_expand` (see
-  [Works with other plugins](#works-with-other-plugins) for what they do besides reading);
+- memory look-ups of the LCM plugins: `lcm_recall`, `lcm_grep`, `lcm_describe`, `lcm_expand`, unless `lcm_lookups` is
+  off and you don't list them in `extra_allowed_tools` (see [Works with other plugins](#works-with-other-plugins) for
+  what they do besides reading);
 - planning and user input: `todo_list`, `clarify`, `plan_mode`;
 - Tool Search: `tool_search` and `tool_describe` (calls made through `tool_call` are checked as the inner tool);
 - media and browser reads: `vision_analyze`, `video_analyze`, `browser_snapshot`, `browser_get_images`,
@@ -314,6 +315,7 @@ plan-mode row under **Capabilities ▸ Plugins**.
 | Progress card (`progress_card`) | on | While an approved plan is being built, one message lists its steps and updates as they finish. Shown on Desktop, the TUI and chat platforms that edit messages in place (Telegram, Discord, Slack, Matrix, Mattermost, WhatsApp, Feishu, DingTalk, Google Chat); needs Hermes 0.22.7 or newer. The classic CLI shows Hermes' own todo list instead |
 | Finish hold (`finish_hold`) | `on` | After edits made with Hermes' file tools (`write_file`, `patch`) on a user turn, Hermes can prompt the agent once to continue an approved plan with open todos; changes made only through shell commands do not trigger it. The hold skips turns Hermes marks as internal. If you send a message into a turn Hermes started (a steer), that turn counts as yours; on a Hermes without the `pre_api_request` hook it stays internal and is not held. Unmarked turns, including another agent's message delivered as an ordinary user message, are treated as user turns. The agent can stop after saying what is blocked, needs your decision, is waiting on a process or reply, or that you asked it to stop or to do something else. It can also cancel an unnecessary todo and say why. The hold skips turns where you just denied an edit through edit review, and silent replies stay silent. Set `finish_hold: off` to disable the prompt. |
 | Chat footer (`footer`) | `auto` | `auto` or `off`: the one-line plan/progress footer on chat platforms. Off also turns off the approval pointer and the blocked-calls line on every surface |
+| LCM memory look-ups (`lcm_lookups`) | on | Lets the agent use LCM's four look-ups while planning (see [Works with other plugins](#works-with-other-plugins)). Off blocks them until the plan is approved, except those you list in `extra_allowed_tools` |
 | Extra read-only tools (`extra_allowed_tools`) | none | Exact tool names you vouch for as read-only; plan mode lets them run. `tool:action` allows only calls with that `action` (see below) |
 | Plan profile (`plan_profile`) | `lean` | `lean`: faster, leaner compact plans (see below). `classic`: the 0.3.5 behaviour. Lean applies with Plan style `compact` and no Plan skill |
 | Approval card (`approval_card`) | on | Ask for plan approval with one card in the lean profile. Off uses Hermes' approval prompt and wins over `levers` and `PLAN_MODE_LEVERS`. Change it between plans: it takes effect at once, and turning it off stops per-edit review of a running plan |
@@ -737,6 +739,14 @@ Claude Code (Opus 5.5, a different model) is shown for context only:
   Command"; gateway cards say Hermes wants to run a command), and it times out after 300 s by default
   (`approvals.timeout`). A timed-out or withdrawn prompt leaves the revision awaiting approval; `/planmode approve`
   still works for it.
+- **The approval card and the agent's questions expire too.** Hermes waits `agent.clarify_timeout` seconds for an answer:
+  90 by default from Hermes 0.23.1, an hour before that. An expired card approves nothing: the plan keeps waiting, and
+  `/planmode approve` still approves it. When a planning question expires, the agent is told to take its recommended
+  choice and list it in the plan as an assumption, so check the assumptions before you approve. For more time on Hermes
+  0.23.1 or newer, run `hermes config set agent.clarify_timeout 600` (10 minutes; `0` waits without a limit). An older
+  `clarify.timeout` in your `config.yaml` wins over it, so remove that one. The wait applies to every question an agent
+  asks with Hermes' `clarify` tool, not only to plan mode, and the turn stays open while it waits. Hermes' own approval
+  prompt has its own limit, `approvals.timeout` (above).
 - **Gateway `/approve` is not plan-specific.** Plain `/approve` resolves the oldest pending prompt, and `/approve all`
   approves everything pending, plans and commands alike.
 - **Deny reasons exist only on gateway text `/deny <reason>`.** Buttons, the CLI panel and the TUI/Desktop card deny
@@ -919,8 +929,10 @@ Checked on Hermes 0.23.3 (classic CLI) with plan-mode 1.6.0, Promise Keeper 0.1.
   - **What can be downloaded:** in LCM-X, `lcm_recall` and `lcm_grep` can start a background download of its local embedding
     model (local embeddings are on by default there). Both plugins can fetch their tokenizer data on first use.
 
-  Plan mode has no setting to block these four. LCM's own settings control the sending and the embedding model download,
-  but not the tokenizer download.
+  To block these four while planning, set `lcm_lookups: off` and don't list them in `extra_allowed_tools`: a look-up
+  listed there stays allowed. The block ends with the plan's approval, and it doesn't change what
+  LCM does by itself, such as saving messages after a turn. LCM's own settings control the sending and the embedding model
+  download, but not the tokenizer download.
 - **HeartBeat** (checked on Hermes 1.0.8 with HeartBeat 0.6.8) wakes the agent for reminders through its `pulse` tool.
   While planning that tool is blocked, so a reminder that comes due runs without a message to you and counts as done.
   `extra_allowed_tools: ["pulse:respond", "pulse:list"]` lets a due reminder answer. The agent's own calls to set, change or

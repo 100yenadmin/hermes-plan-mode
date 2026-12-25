@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 import difflib
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -39,6 +40,7 @@ from .render import (
     block_receipt, finish_receipt, is_silent_reply, no_commits, plan_file_stamp, plan_text, planning_note, progress_card, response_footer, todo_progress,
 )
 
+_LOG = logging.getLogger(__name__)
 READ_ONLY_TOOLS = frozenset(
     {
         "browser_get_images",
@@ -67,6 +69,7 @@ READ_ONLY_TOOLS = frozenset(
         "web_search",
     }
 )
+LCM_LOOKUPS = frozenset(name for name in READ_ONLY_TOOLS if name.startswith("lcm_"))
 PLAN_WRITERS = frozenset({"write_file", "patch"})
 PLAN_MODE_TOOL = "plan_mode"
 VOICE_REPLY_TOOL = "text_to_speech"
@@ -306,6 +309,7 @@ def _line_runs_git_commit(line: str, depth: int) -> bool:
 
 
 _NOT_ON = "Plan mode is NOT on, because "
+_NO_FOLDER = "Can't look for plans: the folder Hermes was started in no longer exists or can't be read. Start Hermes in an existing folder, then try again."
 _NOT_ON_STOPPED = "I stopped here: nothing was planned or changed. To get a plan without the lock, ask for one without /plan."
 _NOT_ON_IGNORED = "Nothing was locked while I wrote this reply."
 
@@ -1663,9 +1667,34 @@ class PlanModePlugin:
     def command(self, raw_args: str) -> str:
         raw = str(raw_args or "").strip()
         action, _, remainder = raw.partition(" ")
-        result = self._run_command(action.lower() or "status", remainder.strip(), deliver_task=True)
+        action = action.lower() or "status"
+        try:
+            result = self._run_command(action, remainder.strip(), deliver_task=True)
+        except (OSError, RuntimeError, ValueError) as exc:  # what Hermes' state store raises: disk full, unreadable, over quota
+            result = self._command_failed(action, exc)
         # Slash commands print text: a typed `/planmode inspect` gets its fields as JSON, not a Python repr.
         return json.dumps(result, indent=2, ensure_ascii=False) if isinstance(result, dict) else result
+
+    def _command_failed(self, action: str, exc: Exception) -> str:
+        """A command that could not read or save: say so, and say whether the lock is on as the tool checks see it."""
+        _LOG.warning("plan-mode: /planmode %s failed", action, exc_info=exc)
+        cause = next((e.strerror for e in (exc, exc.__cause__) if isinstance(e, OSError) and e.strerror), type(exc).__name__)
+        reason = f"its state could not be read or saved ({cause})."
+        advice = " Check that the disk is not full and that Hermes can write to its own folder, then try again."
+        try:
+            identity, _ = self._identity_or_reply()
+            with self._lock:
+                self._prune_dead_cli_states()  # every tool check starts with this: if it fails, all tools are blocked
+                _, state, unresolved = self._command_state(identity.key, identity.surface)
+                if unresolved:
+                    raise RuntimeError("another tab may own the lock")
+                on = bool(state.get("active") or self._state_for_hook(identity)[1].get("active"))
+        except Exception:
+            return (f"/planmode {action} did not finish: {reason} I can't tell whether plan mode is on. Tools may stay blocked "
+                    f"until this is solved.{advice}")
+        if action == "on" and not on:
+            return _NOT_ON + reason + advice
+        return f"/planmode {action} did not finish: {reason} Plan mode is {'still ' if action == 'off' and on else ''}{'on' if on else 'off'}.{advice}"
 
     def _run_command(self, action: str, remainder: str, entered_by: str = "user",
                      deliver_task: bool = False) -> str | dict:
@@ -1852,9 +1881,12 @@ class PlanModePlugin:
             if action in {"show", "edit"}:
                 files = self._plan_files(state)
                 submission = state.get("submission") or {}
-                path = (os.path.realpath(remainder if os.path.isabs(remainder) else
-                        os.path.join(str(state.get("plans_dir") or ""), remainder))
-                        if remainder else submission.get("path") or (files[-1] if files else ""))
+                try:
+                    path = (os.path.realpath(remainder if os.path.isabs(remainder) else
+                            os.path.join(str(state.get("plans_dir") or ""), remainder))
+                            if remainder else submission.get("path") or (files[-1] if files else ""))
+                except (OSError, ValueError):  # a deleted working folder, or no valid file name: refused below
+                    path = remainder
                 if action == "show":
                     state.pop("review", None)
                     self._save_command_state(identity.key, command_storage_key, state)
@@ -2086,7 +2118,10 @@ class PlanModePlugin:
                     or (identity.key and identity.key.startswith("sk:") and surface in {"tui", "desktop", "dashboard"}))
 
     def _find_resume(self, state: dict, name: str) -> tuple[dict | None, str]:
-        plans_dir = self._listed_plans_dir(state)
+        try:
+            plans_dir = self._listed_plans_dir(state)
+        except OSError:
+            return None, _NO_FOLDER
         if not _plans_dir_is_still_safe(plans_dir):
             return None, f"No approved plan to resume in {plans_dir}. /planmode list shows the plans here."
         return resume.find(self.ctx.state, plans_dir, name, _path_is_inside)
@@ -2774,6 +2809,11 @@ class PlanModePlugin:
         footer = self._config("footer", "auto")
         return footer is False or str(footer).strip().lower() == "off"
 
+    def _lcm_lookups(self) -> bool:
+        # YAML 1.1 reads a bare `off`/`no` as False. A set value that isn't clearly "on" blocks: it was meant to change something.
+        value = self._config("lcm_lookups", True)
+        return value is True or str(value).strip().lower() in {"true", "on", "yes", "1"}
+
     def _extra_allowed_entries(self) -> list[str]:
         value = self._config("extra_allowed_tools", [])
         if not isinstance(value, list):
@@ -3100,6 +3140,9 @@ class PlanModePlugin:
                     or name == PLAN_MODE_TOOL
                     or name in self._extra_allowed_tools()
                 ):
+                    if name in LCM_LOOKUPS and not self._lcm_lookups() and name not in self._extra_allowed_tools():
+                        return _block_message(name, "LCM's memory look-ups are turned off while planning (setting "
+                                                    "lcm_lookups). Plan without them, or ask the user.")
                     return None
                 if name == VOICE_REPLY_TOOL:
                     if isinstance(args, dict):
@@ -3808,7 +3851,10 @@ class PlanModePlugin:
         return plans_dir
 
     def _plan_list(self, state: dict[str, Any], *, as_data: bool = False) -> str | dict:
-        plans_dir = self._listed_plans_dir(state)
+        try:
+            plans_dir = self._listed_plans_dir(state)
+        except OSError:
+            return {"plans_dir": None, "plans": [], "error": _NO_FOLDER} if as_data else _NO_FOLDER
         if os.path.lexists(plans_dir) and not _plans_dir_is_still_safe(plans_dir):
             return ({"plans_dir": plans_dir, "plans": [], "error": "the .hermes plan path contains a symlink"} if as_data
                     else f"Plan listing was refused: `{plans_dir}` contains a symlink.")
