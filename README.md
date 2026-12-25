@@ -85,8 +85,8 @@ It works on every interactive Hermes surface (CLI, TUI, Desktop and the messagin
 4. It shows the complete plan in its reply, then calls `plan_mode(action="submit")`.
 5. With the default `lean` profile, plan mode asks one `clarify` card for plan revision N: "Approve, auto-accept
    edits" (recommended), "Approve, review each file edit" (only when Hermes approvals are on) or "Keep planning".
-   `/planmode show` prints the plan (up to 64 KB, then a truncation notice). In chats, the plan is above the card; the command
-   runs there only when no turn is running, so send `/stop` first while a card is open. The classic profile, a custom `levers` list without `approval_card`, and
+   `/planmode show` prints the plan (up to 64 KB, then a truncation notice). In chats, the command
+   runs only when no turn is running, so while a card is open, send `/stop` first. The classic profile, a custom `levers` list without `approval_card`, and
    ACP, API server, cron and webhooks keep Hermes' own approval prompt: buttons, a card, the CLI panel or `/approve`.
    If a turn ends while the plan still awaits approval and no card was answered, the reply ends with a line saying how to approve
    (unless `footer` is off).
