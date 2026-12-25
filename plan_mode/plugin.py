@@ -698,6 +698,15 @@ def _reply_displays_interim(platform: str = "") -> bool:
         return False
 
 
+def _chat_shows_question_text() -> bool:
+    """Whether a chat with interim messages off still gets the text beside a clarify call: only since Hermes 0.23.2."""
+    try:
+        from gateway.run_turn_runner_clarify_delivery import clarify_context_sink  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 def _plan_once_visible(*, provider: str = "", codex: bool = False) -> bool:
     """Require both the session's initial and current interim display policy."""
     try:
@@ -2438,7 +2447,14 @@ class PlanModePlugin:
                 if parts and _commentary_display_visible(platform) and _reply_displays_interim(platform):
                     # Keep item boundaries: whitespace collapse must not join two separate messages into one plan match.
                     commentary = "\x00".join(part for raw in parts if (part := visible_commentary(raw)))
-            if tool_calls:
+            chat = platform.strip().lower()
+            if "clarify" in names and chat and chat not in LOCAL_PLATFORMS and not _reply_displays_interim(platform):
+                # Hermes shows the text beside a question even here: the content, else the commentary.
+                if not _chat_shows_question_text():
+                    text = ""
+                elif not text.strip() and commentary_items_present and _commentary_display_visible(platform):
+                    text = "\x00".join(part for raw in parts if (part := visible_commentary(raw)))
+            elif tool_calls:
                 if commentary_items_present:
                     text = commentary  # Hermes shows the commentary, not the partial final content
                 elif not ("clarify" in names or _reply_displays_interim(platform)):
