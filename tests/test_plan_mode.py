@@ -68,6 +68,8 @@ def session_env(monkeypatch):
     values = {"HERMES_SESSION_KEY": "unit-session"}
     monkeypatch.setattr(plugin_mod, "_session_reader", lambda: lambda key, default="": values.get(key, default))
     monkeypatch.setattr(plugin_mod, "_runtime_cwd_reader", lambda: None)
+    # Hermes keeps this flag for the whole process once a real session was bound, so an earlier test would decide it.
+    monkeypatch.setattr(plugin_mod, "_session_context_is_engaged", lambda: False)
     return values
 
 
